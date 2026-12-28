@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 
 	"github.com/jorben/tacet/internal/kernel"
 )
@@ -12,14 +13,17 @@ var (
 	ErrUnknownModule = errors.New("STORE_MODULE_UNKNOWN")
 	ErrTxDone        = errors.New("STORE_TX_DONE")
 	ErrBadAck        = errors.New("STORE_ACK_INVALID")
+	ErrReadOnly      = errors.New("STORE_READ_ONLY")
 )
 
 // DB is a migrated database with registered module namespaces. The *sql.DB is
 // opened by the caller, which applies the encryption layer and key (the
 // encryption candidate is decided in M0); nothing here depends on it.
 type DB struct {
-	sql *sql.DB
-	reg *Registry
+	sql       *sql.DB
+	reader    *sql.DB
+	reg       *Registry
+	outboxGen atomic.Uint64
 }
 
 // Open migrates the database and returns it ready for use. If migration fails
@@ -37,17 +41,38 @@ func Open(ctx context.Context, db *sql.DB, reg *Registry, backup Backup) (*DB, e
 	return &DB{sql: db, reg: reg}, nil
 }
 
-func (d *DB) Close() error { return d.sql.Close() }
+// SetReader attaches a separate read-only connection pool (for WAL-mode
+// concurrent reads). Close closes the reader pool before the writer connection.
+func (d *DB) SetReader(ro *sql.DB) { d.reader = ro }
+
+// OutboxGeneration returns a monotonically increasing counter bumped every time
+// a transaction that emitted at least one outbox event commits.
+func (d *DB) OutboxGeneration() uint64 { return d.outboxGen.Load() }
+
+func (d *DB) Close() error {
+	var first error
+	if d.reader != nil && d.reader != d.sql {
+		if err := d.reader.Close(); err != nil {
+			first = err
+		}
+	}
+	if err := d.sql.Close(); err != nil && first == nil {
+		first = err
+	}
+	return first
+}
 
 // Txn is one transaction. It satisfies Tx and adds Commit/Rollback and
 // module-scoped writes.
 type Txn struct {
-	db      *DB
-	tx      *sql.Tx
-	ctx     context.Context
-	hooks   []func()
-	emitErr error
-	done    bool
+	db       *DB
+	tx       *sql.Tx
+	ctx      context.Context
+	hooks    []func()
+	emitErr  error
+	emitted  bool
+	readOnly bool
+	done     bool
 }
 
 var _ Tx = (*Txn)(nil)
@@ -76,6 +101,21 @@ func (d *DB) Begin(ctx context.Context) (*Txn, error) {
 	return &Txn{db: d, tx: tx, ctx: ctx}, nil
 }
 
+// BeginReadOnly opens a read-only transaction on the WAL reader pool when
+// configured (falling back to the primary connection otherwise). Any write or
+// outbox emit on the returned transaction fails with ErrReadOnly.
+func (d *DB) BeginReadOnly(ctx context.Context) (*Txn, error) {
+	target := d.reader
+	if target == nil {
+		target = d.sql
+	}
+	tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	return &Txn{db: d, tx: tx, ctx: ctx, readOnly: true}, nil
+}
+
 // AfterCommit registers a hook that runs once, after the data is durable.
 func (t *Txn) AfterCommit(fn func()) { t.hooks = append(t.hooks, fn) }
 
@@ -86,8 +126,15 @@ func (t *Txn) Emit(e Event) {
 	if t.done || t.emitErr != nil {
 		return
 	}
+	if t.readOnly {
+		t.emitErr = ErrReadOnly
+		return
+	}
 	_, t.emitErr = t.tx.ExecContext(t.ctx, `INSERT INTO store_outbox(type, kind, id, version, digest) VALUES(?,?,?,?,?)`,
 		e.Type, string(e.Subject.Kind), e.Subject.ID, int64(e.Subject.Version), e.Subject.Digest)
+	if t.emitErr == nil {
+		t.emitted = true
+	}
 }
 
 func (t *Txn) Commit() error {
@@ -101,6 +148,9 @@ func (t *Txn) Commit() error {
 	}
 	if err := t.tx.Commit(); err != nil {
 		return err
+	}
+	if t.emitted {
+		t.db.outboxGen.Add(1)
 	}
 	for _, h := range t.hooks {
 		h()
@@ -137,6 +187,9 @@ func (t *Txn) Module(name string) (*Scope, error) {
 func (s *Scope) Exec(query string, args ...any) (sql.Result, error) {
 	if s.t.done {
 		return nil, ErrTxDone
+	}
+	if s.t.readOnly {
+		return nil, ErrReadOnly
 	}
 	if err := checkOwned(s.m, query); err != nil {
 		return nil, err

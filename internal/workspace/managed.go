@@ -111,8 +111,16 @@ func OpenManaged(ctx context.Context, dir string, o Managed) (*Workspace, error)
 		raw.Close()
 		return nil, err
 	}
+	ro, err := store.OpenEncryptedReadOnly(ctx, dbPath, key)
+	if err != nil {
+		db.Close()
+		return nil, ErrDBDamaged
+	}
+	db.SetReader(ro)
+	w.db = db
 	w.closers = append(w.closers, db.Close)
 	w.backend = BackendFunc(func(ctx context.Context) (Txn, error) { return db.Begin(ctx) })
+	w.readBackend = BackendFunc(func(ctx context.Context) (Txn, error) { return db.BeginReadOnly(ctx) })
 	w.versions = o.Versions
 	ok = true
 	return w, nil

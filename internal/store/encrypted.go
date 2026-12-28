@@ -57,6 +57,35 @@ func OpenEncrypted(ctx context.Context, path string, key []byte) (*sql.DB, error
 	return db, nil
 }
 
+// OpenEncryptedReadOnly opens a read-only connection pool against an existing
+// Adiantum-encrypted WAL database so read queries run concurrently alongside
+// the single writer without contending on the write lock.
+func OpenEncryptedReadOnly(ctx context.Context, path string, key []byte) (*sql.DB, error) {
+	if len(key) != KeyLen {
+		return nil, ErrKeyLength
+	}
+	if !filepath.IsAbs(path) {
+		return nil, ErrEncryptedOpen
+	}
+	hexKey := hex.EncodeToString(key)
+	db, err := driver.Open(fileURI(path)+"?vfs=adiantum",
+		func(c *sqlite3.Conn) error {
+			return c.Exec("PRAGMA hexkey='" + hexKey + "'; PRAGMA busy_timeout=5000; " +
+				"PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")
+		})
+	if err != nil {
+		return nil, ErrEncryptedOpen
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	var n int
+	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil {
+		db.Close()
+		return nil, ErrEncryptedOpen
+	}
+	return db, nil
+}
+
 // fileURI is the SQLite URI of an absolute path, without an authority:
 // "file:/a/b" on macOS, "file:C:/a/b" on Windows. Building it with url.URL
 // would write "file://C:/a/b", which SQLite refuses as an unknown authority.

@@ -87,18 +87,24 @@ func (p *Projection) Pump(ctx context.Context, limit int) (int, error) {
 	})
 }
 
-// Members returns a bounded stable page, keyed by (ordinal,id). The cursor
-// binds the batch externally in app/query DTOs; page size is always capped.
+// Members returns a bounded stable page, keyed by (ordinal,id). When afterID is
+// empty it selects ordinal > afterOrdinal (used for offset-based paging); when
+// afterID is set it applies strict (ordinal,id) keyset paging. Page size is always capped.
 func (p *Projection) Members(ctx context.Context, batch string, afterOrdinal int, afterID string, limit int) ([]JobView, error) {
 	if batch == "" || afterOrdinal < -1 || limit <= 0 || limit > 200 {
 		return nil, ErrProjection
 	}
-	tx, err := p.db.Begin(ctx)
+	tx, err := p.db.BeginReadOnly(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND (ordinal>? OR (ordinal=? AND id>?)) ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, afterOrdinal, afterID, limit)
+	var rows *sql.Rows
+	if afterID == "" {
+		rows, err = tx.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND ordinal>? ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, limit)
+	} else {
+		rows, err = tx.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND (ordinal>? OR (ordinal=? AND id>?)) ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, afterOrdinal, afterID, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +123,7 @@ func (p *Projection) Members(ctx context.Context, batch string, afterOrdinal int
 // Counts reads the small incremental state summary, never recounts findings or
 // traverses every file for a progress update. Display labels come from verdict.
 func (p *Projection) Counts(ctx context.Context, batch string) (map[string]int, error) {
-	tx, err := p.db.Begin(ctx)
+	tx, err := p.db.BeginReadOnly(ctx)
 	if err != nil {
 		return nil, err
 	}

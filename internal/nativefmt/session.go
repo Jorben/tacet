@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/jorben/tacet/internal/host"
 	"github.com/jorben/tacet/internal/store"
@@ -284,6 +285,7 @@ func (s *inprocServer) openWrite(ref wireRef, limit uint64) (io.WriteCloser, err
 func (s *inprocServer) execTask(ctx context.Context, id uint64, method string, rawParams json.RawMessage, ownerGen uint64, creditCh <-chan struct{}, releaseSlot func()) {
 	var hdr struct {
 		OwnerGeneration uint64 `json:"owner_generation"`
+		DeadlineMS      int64  `json:"deadline_ms"`
 		Stream          struct {
 			ID string `json:"id"`
 		} `json:"stream"`
@@ -295,6 +297,11 @@ func (s *inprocServer) execTask(ctx context.Context, id uint64, method string, r
 		releaseSlot()
 		_ = s.sendEnd(id, hdr.Stream.ID, 0, "failed", "PROTOCOL_INVALID")
 		return
+	}
+	if hdr.DeadlineMS > 0 {
+		var dlCancel context.CancelFunc
+		ctx, dlCancel = context.WithTimeout(ctx, time.Duration(hdr.DeadlineMS)*time.Millisecond)
+		defer dlCancel()
 	}
 
 	var seq uint64

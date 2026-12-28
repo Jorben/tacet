@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jorben/tacet/internal/categories"
@@ -19,6 +18,7 @@ import (
 	"github.com/jorben/tacet/internal/export"
 	"github.com/jorben/tacet/internal/extract"
 	"github.com/jorben/tacet/internal/findings"
+	"github.com/jorben/tacet/internal/host"
 	"github.com/jorben/tacet/internal/jobs"
 	"github.com/jorben/tacet/internal/kernel"
 	"github.com/jorben/tacet/internal/keys"
@@ -108,7 +108,7 @@ type loaded struct {
 
 func (e *Engine) load(ctx context.Context, job string) (loaded, error) {
 	var l loaded
-	err := e.ws.Commit(ctx, func(tx store.Tx) error {
+	err := e.ws.Read(ctx, func(tx store.Tx) error {
 		m, err := getMember(tx, job)
 		if err != nil {
 			return err
@@ -185,15 +185,19 @@ func (e *Engine) preflight(ctx sched.StageContext) sched.StageOutcome {
 	if err != nil {
 		return failed("RESOURCE_UNAVAILABLE")
 	}
-	w, err := e.launch(ctx, l.plug, files)
+	sess, release, err := e.formatSession(ctx, l.member.Format, l.plug, files, []host.ProxyBinding{
+		{Handle: wires[0].Handle, File: files[0], Access: host.ProxyRead},
+	}, true)
 	if err != nil {
 		return launchFailed(ctx, err)
 	}
-	defer w.Terminate(time.Second)
-	probe, err := (&preflight.PluginProber{Session: w.Session, Attempt: a, Input: wires[0]}).Probe(ctx)
+	discard := true
+	defer func() { release(discard) }()
+	probe, err := (&preflight.PluginProber{Session: sess, Attempt: a, Input: wires[0]}).Probe(ctx)
 	if err != nil {
 		return failed("PROBE_FAILED")
 	}
+	discard = false
 	accepted := map[string]bool{}
 	for _, f := range l.plug.man.Formats {
 		accepted[f] = true
@@ -307,14 +311,18 @@ func (e *Engine) extractDetect(ctx sched.StageContext) sched.StageOutcome {
 	if err != nil {
 		return failed("RESOURCE_UNAVAILABLE")
 	}
-	w, err := e.launch(ctx, l.plug, files)
+	sess, release, err := e.formatSession(ctx, l.member.Format, l.plug, files, []host.ProxyBinding{
+		{Handle: wires[0].Handle, File: files[0], Access: host.ProxyRead},
+	}, true)
 	if err != nil {
 		return launchFailed(ctx, err)
 	}
-	defer w.Terminate(time.Second)
-	if _, err = pipe.Run(ctx, extract.Request{Session: w.Session, Attempt: a, Batch: l.member.Batch, Facet: l.snap.Detect(), Params: map[string]any{"input": wires[0]}}); err != nil {
+	discard := true
+	defer func() { release(discard) }()
+	if _, err = pipe.Run(ctx, extract.Request{Session: sess, Attempt: a, Batch: l.member.Batch, Facet: l.snap.Detect(), Params: map[string]any{"input": wires[0]}}); err != nil {
 		return classify(err, "EXTRACT_FAILED")
 	}
+	discard = false
 	return done("")
 }
 
@@ -343,7 +351,7 @@ func (e *Engine) resolve(ctx sched.StageContext) sched.StageOutcome {
 		return classify(err, "RESOLVE_FAILED")
 	}
 	var open int
-	if err = e.ws.Commit(ctx, func(tx store.Tx) (err error) { open, err = (exceptions.Repository{}).Open(tx, a.JobID); return }); err != nil {
+	if err = e.ws.Read(ctx, func(tx store.Tx) (err error) { open, err = (exceptions.Repository{}).Open(tx, a.JobID); return }); err != nil {
 		return failed("STORE_FAILED")
 	}
 	if open > 0 {
@@ -381,7 +389,7 @@ func (e *Engine) buildPlan(ctx context.Context, l loaded) (built, error) {
 	var ds []policy.Disposition
 	var res policy.Stored
 	var attempt string
-	if err = e.ws.Commit(ctx, func(tx store.Tx) error {
+	if err = e.ws.Read(ctx, func(tx store.Tx) error {
 		var ok bool
 		if res, ok, err = policy.Resolution(tx, job); err != nil || !ok {
 			return errors.New("RESOLUTION_MISSING")
@@ -410,7 +418,7 @@ func (e *Engine) buildPlan(ctx context.Context, l loaded) (built, error) {
 		if !ok {
 			var u extract.Unit
 			var found bool
-			if err := e.ws.Commit(ctx, func(tx store.Tx) (err error) { u, found, err = e.units.ByID(tx, attempt, unit); return }); err != nil || !found {
+			if err := e.ws.Read(ctx, func(tx store.Tx) (err error) { u, found, err = e.units.ByID(tx, attempt, unit); return }); err != nil || !found {
 				return "", errors.New("UNIT_MISSING")
 			}
 			if body, err = bodies.Get(u.Body); err != nil {
@@ -433,7 +441,7 @@ func (e *Engine) buildPlan(ctx context.Context, l loaded) (built, error) {
 		default:
 			var u extract.Unit
 			var found bool
-			if err = e.ws.Commit(ctx, func(tx store.Tx) (err error) { u, found, err = e.units.ByID(tx, attempt, d.Unit); return }); err != nil || !found {
+			if err = e.ws.Read(ctx, func(tx store.Tx) (err error) { u, found, err = e.units.ByID(tx, attempt, d.Unit); return }); err != nil || !found {
 				return built{}, errors.New("UNIT_MISSING")
 			}
 			specs = append(specs, plan.Spec{Kind: plan.TextOp, Unit: d.Unit, Start: d.Start, End: d.End, Action: string(d.Action), Category: d.Category,
@@ -481,16 +489,22 @@ func (e *Engine) export(ctx sched.StageContext) sched.StageOutcome {
 	if err != nil {
 		return classify(err, "EXPORT_STAGE_FAILED")
 	}
+	defer st.Release(e.refs, a)
 	st.Look = lookOf(l.snap)
-	w, err := e.launch(ctx, l.plug, st.Files)
+	sess, release, err := e.formatSession(ctx, l.member.Format, l.plug, st.Files, []host.ProxyBinding{
+		{Handle: st.Input.Handle, File: st.Files[0], Access: host.ProxyRead},
+		{Handle: st.Plan.Handle, File: st.Files[1], Access: host.ProxyRead},
+		{Handle: st.Candidate.Handle, File: st.Files[2], Access: host.ProxyWrite},
+	}, true)
 	if err != nil {
-		st.Release(e.refs, a)
 		return launchFailed(ctx, err)
 	}
-	defer w.Terminate(time.Second)
-	if _, _, err = e.exp.Export(ctx, w.Session, a, st, b.plan); err != nil {
+	discard := true
+	defer func() { release(discard) }()
+	if _, _, err = e.exp.Export(ctx, sess, a, st, b.plan); err != nil {
 		return classify(err, "EXPORT_FAILED")
 	}
+	discard = false
 	return done("")
 }
 
@@ -511,7 +525,7 @@ func (e *Engine) validate(ctx sched.StageContext) sched.StageOutcome {
 	var attempt string
 	var known []validate.Known
 	var keptGaps bool
-	if err = e.ws.Commit(ctx, func(tx store.Tx) error {
+	if err = e.ws.Read(ctx, func(tx store.Tx) error {
 		c, d, ok, err := (export.Repository{}).Current(tx, a.JobID)
 		if err != nil || !ok {
 			return errors.New("CANDIDATE_MISSING")
@@ -548,11 +562,16 @@ func (e *Engine) validate(ctx sched.StageContext) sched.StageOutcome {
 	}
 	st.Look = lookOf(l.snap)
 	defer e.refs.Revoke(a)
-	w, err := e.launch(ctx, l.plug, st.Files)
+	sess, release, err := e.formatSession(ctx, l.member.Format, l.plug, st.Files, []host.ProxyBinding{
+		{Handle: st.Input.Handle, File: st.Files[0], Access: host.ProxyRead},
+		{Handle: st.Plan.Handle, File: st.Files[1], Access: host.ProxyRead},
+		{Handle: st.Cand.Handle, File: st.Files[2], Access: host.ProxyRead},
+	}, true)
 	if err != nil {
 		return launchFailed(ctx, err)
 	}
-	defer w.Terminate(time.Second)
+	discard := true
+	defer func() { release(discard) }()
 	pipe, releaseModel, err := e.pipeline(ctx, a, l)
 	if err != nil {
 		return classify(err, "DETECTOR_UNAVAILABLE")
@@ -572,7 +591,7 @@ func (e *Engine) validate(ctx sched.StageContext) sched.StageOutcome {
 			return err
 		}}
 	_ = keptGaps
-	res, err := svc.Run(ctx, validate.Request{Session: w.Session, Attempt: a, Batch: l.member.Batch, Stage: st, Plan: b.plan, CandidateDigest: cand.Digest, Destinations: dests,
+	res, err := svc.Run(ctx, validate.Request{Session: sess, Attempt: a, Batch: l.member.Batch, Stage: st, Plan: b.plan, CandidateDigest: cand.Digest, Destinations: dests,
 		Edits: edits, Known: known, WidenUsed: false, Widen: func(rs []plan.Residual) error {
 			_, err := plan.Widen(b.plan, l.member.Input, cand.PlanVersion, l.snap.Digest(kernel.FacetRender), rs)
 			return err
@@ -581,6 +600,7 @@ func (e *Engine) validate(ctx sched.StageContext) sched.StageOutcome {
 	if err != nil && res.Conclusion != validate.NotRun {
 		return classify(err, "VALIDATE_FAILED")
 	}
+	discard = ctx.Err() != nil
 	if res.Conclusion == validate.Widened {
 		var us []string
 		for _, r := range res.ResidualUnits {
@@ -639,7 +659,7 @@ func (e *Engine) publish(ctx sched.StageContext) sched.StageOutcome {
 	var val validate.Result
 	var pending, retained int
 	var key string
-	if err = e.ws.Commit(ctx, func(tx store.Tx) error {
+	if err = e.ws.Read(ctx, func(tx store.Tx) error {
 		c, _, ok, err := (export.Repository{}).Current(tx, a.JobID)
 		if err != nil || !ok {
 			return errors.New("CANDIDATE_MISSING")
@@ -744,30 +764,36 @@ func (e *Engine) unlock(ctx context.Context, a kernel.AttemptRef, p plugin, orig
 		o := failed("RESOURCE_UNAVAILABLE")
 		return "", &o
 	}
-	w, err := e.launch(ctx, p, files)
+	sess, release, err := e.formatSession(ctx, "", p, files, []host.ProxyBinding{
+		{Handle: wires[0].Handle, File: files[0], Access: host.ProxyRead},
+		{Handle: wires[1].Handle, File: files[1], Access: host.ProxyWrite},
+	}, false)
 	if err != nil {
 		o := launchFailed(ctx, err)
 		return "", &o
 	}
-	defer w.Terminate(time.Second)
-	u := &preflight.PluginUnlocker{Session: w.Session, Attempt: a, Input: wires[0], Output: wires[1],
+	discard := true
+	defer func() { release(discard) }()
+	u := &preflight.PluginUnlocker{Session: sess, Attempt: a, Input: wires[0], Output: wires[1],
 		Seal: func() (string, error) { _, err := gout.Freeze(); return gout.ResourceID(), err }}
 	ref, err := preflight.Unlock(ctx, u, wires[0].Ref, password)
 	switch {
 	case errors.Is(err, preflight.ErrPasswordWrong):
+		discard = ctx.Err() != nil
 		o := sched.StageOutcome{Kind: sched.Completed, Detail: jobs.DetailPasswordRequired, Err: &kernel.ErrorCode{Code: "PASSWORD_INCORRECT"}}
 		return "", &o
 	case err != nil:
 		o := failed("UNLOCK_FAILED")
 		return "", &o
 	}
+	discard = false
 	return ref, nil
 }
 
 // delivered says whether this very file (folder, name, content) is already recorded as delivered.
 func (e *Engine) delivered(ctx context.Context, job, dir, name, digest string) bool {
 	var found bool
-	e.ws.Commit(ctx, func(tx store.Tx) error {
+	e.ws.Read(ctx, func(tx store.Tx) error {
 		ds, superseded, err := publish.Deliveries(tx, job)
 		if err != nil {
 			return nil

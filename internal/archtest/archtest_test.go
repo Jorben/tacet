@@ -46,8 +46,8 @@ var allowed = map[string][]string{
 	"gui":    {"app", "query"},
 	"cli":    {"app", "query"},
 	// app is the composition root: besides the domain it wires the process, resource,
-	// native format drivers, and key infrastructure that no domain module may reach (documented deviation from 2.3).
-	"app":   plus(domain, "store", "update", "host", "refs", "keys", "netgate", "platform", "lifecycle", "retention", "nativefmt"),
+	// native format drivers, read projection, and key infrastructure that no domain module may reach (documented deviation from 2.3).
+	"app":   plus(domain, "store", "update", "host", "refs", "keys", "netgate", "platform", "lifecycle", "retention", "nativefmt", "query"),
 	"query": plus(domain, "store"),
 	// lifecycle runs the start-up and exit orders across these modules.
 	"lifecycle": {"app", "workspace", "jobs", "sched", "host", "publish", "review", "retention", "platform"},
