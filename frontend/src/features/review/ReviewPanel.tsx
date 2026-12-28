@@ -10,10 +10,11 @@ interface ReviewPanelProps {
   item: ReviewItem;
   onDecide: (k: string) => void;
   pwdRef: RefObject<HTMLInputElement>;
+  onOpenGroups?: () => void;
 }
 
 /** The decision for the current item: what it is, the choices (with keyboard keys A/B), and progress. */
-export function ReviewPanel({ batch: B, item: it, onDecide, pwdRef }: ReviewPanelProps) {
+export function ReviewPanel({ batch: B, item: it, onDecide, pwdRef, onOpenGroups }: ReviewPanelProps) {
   const rv = B.rv!;
   const g = B.groups[it.gi]!;
   const f = B.files[it.fi]!;
@@ -87,6 +88,13 @@ export function ReviewPanel({ batch: B, item: it, onDecide, pwdRef }: ReviewPane
             <Icon name="chev-r" size={15} />
           </Button>
         </div>
+        {onOpenGroups && (
+          <button type="button" className="rvp-groups-entry" onClick={onOpenGroups}>
+            <Icon name="layers" size={14} />
+            <span>按相同敏感词批量处理</span>
+            <Icon name="chev-r" size={14} />
+          </button>
+        )}
       </div>
       <div className="rvp-f">
         <div id="rvpf">
