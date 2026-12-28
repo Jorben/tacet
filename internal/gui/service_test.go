@@ -43,6 +43,17 @@ func (f *fakeCore) CleanFile(_ context.Context, job string) error {
 	f.asked = append(f.asked, "clean-file:"+job)
 	return f.err
 }
+func (f *fakeCore) DecideFinding(_ context.Context, job string, finding int64, keep bool) error {
+	f.asked = append(f.asked, "decide-finding:"+job)
+	return f.err
+}
+func (f *fakeCore) UndoDecision(_ context.Context, job string) (app.UndoResult, error) {
+	f.asked = append(f.asked, "undo:"+job)
+	if f.err != nil {
+		return app.UndoResult{}, f.err
+	}
+	return app.UndoResult{Undone: true, Remaining: 1, Findings: []app.FindingState{{ID: 7, Decision: "keep"}}}, nil
+}
 func (f *fakeCore) Status(context.Context, string, int) (app.BatchStatus, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -450,5 +461,27 @@ func TestModelCommandsForwardTheIDAndKeepOnlyTheCode(t *testing.T) {
 	c.err = errors.New("MODEL_MEMORY_INSUFFICIENT: 8 GiB at /Users/x")
 	if err := s.DownloadModel("privacy-filter-int8"); err == nil || err.Error() != "MODEL_MEMORY_INSUFFICIENT" {
 		t.Fatal(err)
+	}
+}
+
+func TestDecideFindingAndUndoDecisionForwardAndKeepOnlyClosedCodes(t *testing.T) {
+	c := &fakeCore{}
+	s := NewService(opener(c, nil), &fakeHost{})
+	if err := s.DecideFinding("j3", 7, true); err != nil || c.asked[len(c.asked)-1] != "decide-finding:j3" {
+		t.Fatalf("%v %v", c.asked, err)
+	}
+	res, err := s.UndoDecision("j3")
+	if err != nil || !res.Undone || res.Remaining != 1 || len(res.Findings) != 1 || res.Findings[0].Decision != "keep" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	c.err = errors.New("DECISIONS_CLOSED: /Users/x/secret.docx")
+	if _, err := s.UndoDecision("j3"); err == nil || err.Error() != "DECISIONS_CLOSED" {
+		t.Fatalf("closed code must pass through without path: %v", err)
+	}
+	if err := NewService(nil, nil).DecideFinding("j3", 7, true); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine: %v", err)
+	}
+	if _, err := NewService(nil, nil).UndoDecision("j3"); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine: %v", err)
 	}
 }

@@ -1,14 +1,16 @@
 // The application window: minimising and closing, including the guard for unfinished work.
+// Because review choices go straight to the kernel when clicked, quitting only needs to wait for any
+// in-flight writes, retry refused ones, and warn once if a write came back DECISIONS_CLOSED while quitting.
 import { exportedCount, countFiles } from "../domain/batch";
 import { fmt } from "../domain/format";
 import { getService } from "../services";
-import { getState, store, type AppState } from "../store";
+import { getState, store } from "../store";
 import { refusedFiles, unfinishedBatch, unfinishedOnScreen } from "../store/selectors";
 import { closeModal, openModal, toast } from "../overlay/store";
 import { stopBatchTimer, stopSingleTimer } from "./timers";
 import { leaveBatchFile } from "./batch";
-import { allDecisionsSettled, decisionsOnTheirWay, refusedJobs } from "./decisions";
-import { discardLiveTask, discardRefused, lateChoicesKnown, openDecisions, saveOpenDecisions, savedBatchId, tellLateChoices } from "./live";
+import { allDecisionsSettled, decisionsOnTheirWay, refusedJobs, tooLateJobs } from "./decisions";
+import { discardLiveTask, discardRefused, savedBatchId, settleAndSaveDecisions, tellLateChoices } from "./live";
 
 export function minimiseWindow(): void {
   void getService().minimiseWindow().catch(() => {});
@@ -36,30 +38,29 @@ export function requestClose(): void {
   requestQuit();
 }
 
-/** The window still has something to say of a person's choices: they are on screen only, on their way, or were refused
- *  and can still land. Finished tasks do not end that: a file may have gone out without them. */
-const holdsChoices = (s: AppState): boolean => openDecisions(s).length > 0 || decisionsOnTheirWay() || refusedJobsKept();
+const markKeptPaused = () => store.update((d) => { if (d.batch) d.batch.paused = true; });
+const refusedJobsKept = () => refusedFiles(getState(), refusedJobs()).length > 0;
+
+/** The window still has an in-flight write or a refused write that can still land. */
+const holdsChoices = (): boolean => decisionsOnTheirWay() || refusedJobsKept();
 
 /** An explicit quit (the window in “关闭程序” mode, or “退出” in the tray): unfinished work is asked about once, and so
- *  are choices the window still holds. */
+ *  are choices still in flight or refused by the kernel. */
 export function requestQuit(): void {
   const s = getState();
-  if (!unfinishedOnScreen(s, "single") && !unfinishedBatch(s) && !s.history.some((h) => h.park) && !holdsChoices(s)) { quitApp(); return; }
+  if (!unfinishedOnScreen(s, "single") && !unfinishedBatch(s) && !s.history.some((h) => h.park) && !holdsChoices()) { quitApp(); return; }
   openModal({ type: "closeWindow" });
 }
 
-/** Keep unfinished work (paused, encrypted) and quit. Choices only this window holds go to the kernel first. */
+/** Keep unfinished work (paused, encrypted) and quit, settling any in-flight or refused choices first. */
 export function saveAndQuit(): void {
   closeModal();
-  void saveOpenDecisions(openDecisions(getState())).then((saved) => {
+  void settleAndSaveDecisions().then((saved) => {
     if (!saved) return; // the window stays, and nothing was paused: the batch goes on as the screen says
     markKeptPaused();
     quitApp();
   });
 }
-
-const markKeptPaused = () => store.update((d) => { if (d.batch) d.batch.paused = true; });
-const refusedJobsKept = () => refusedFiles(getState(), refusedJobs()).length > 0;
 
 /** “停止并清理”, then quit; exported files are not affected. Where the kernel refused choices, what goes is the files
  *  they were on, as the dialog said; with none refused, everything it listed. A write still on its way decides between
@@ -67,7 +68,7 @@ const refusedJobsKept = () => refusedFiles(getState(), refusedJobs()).length > 0
  *  person hears of it before the window goes. */
 export function stopAndQuit(): void {
   closeModal();
-  const known = lateChoicesKnown();
+  const known = new Set(tooLateJobs());
   const named = refusedFiles(getState(), refusedJobs());
   store.update((d) => {
     if (d.single && d.single.from === "batch") leaveBatchFile(d);

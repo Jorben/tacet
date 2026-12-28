@@ -288,11 +288,12 @@ describe("#34 选择没有写进内核时，不按旧选择往下走", () => {
     expect(landed("j1")).toEqual([true]);
   });
 
-  it("屏幕上的文件写入失败：“保存并退出”只发一次，不重发，并说明", async () => {
+  it("屏幕上的文件写入失败：“保存并退出”只重发一次，并说明", async () => {
     await refusedOnReadyFile();
     openBatchFile(0);
     await waitFor(() => expect(single()?.from).toBe("batch"));
-    choose(0, "keep");
+    choose(0, "keep"); // immediately sends and fails with STORE_FAILED
+    await waitFor(() => expect(toastText()).toContain("未能保存"));
     const before = decides();
     const quit = quitting();
     act(() => saveAndQuit());
@@ -534,27 +535,28 @@ describe("#42 点了导出之后，选择不会再悄悄落空", () => {
     expect(fake.kernelDecisions.get(31)).toBe(true);
   });
 
-  it("写入被收下才提示已保存修改；因别的原因被拒同样不说已保存", async () => {
+  it("写入被收下后可正常返回且不报失败；写入被拒立刻提示未能保存且不说已保存", async () => {
     await secondFileKept();
     openBatchFile(1);
     await waitFor(() => expect(single()?.live?.job).toBe("j2"));
-    choose(0, "redact");
     const [held, release] = gate();
     fake.decideGateOf.set("j2", held);
+    choose(0, "redact");
     act(() => returnToBatch());
     await settle();
-    expect(toastText()).not.toContain("已保存");
+    expect(toastText()).not.toContain("未能保存");
     release();
-    await waitFor(() => expect(toastText()).toContain("已保存修改"));
+    await waitFor(() => expect(fake.kernelDecisions.get(31)).toBe(false));
+    expect(toastText()).not.toContain("未能保存");
 
     await setRows(...bothReady);
     act(() => dismissToast());
     openBatchFile(1);
     await waitFor(() => expect(single()?.live?.job).toBe("j2"));
-    choose(0, "keep");
     fake.decideFails = new Error("STORE_FAILED");
-    act(() => returnToBatch());
+    choose(0, "keep");
     await waitFor(() => expect(toastText()).toContain("未能保存"));
+    act(() => returnToBatch());
     await settle();
     expect(toastText()).not.toContain("已保存");
   });
@@ -879,7 +881,8 @@ describe("#35 先后点开几个文件，只有最后一次点击生效", () => 
     openBatchFile(1);
     await waitFor(() => expect(single()?.name).toBe("b.txt"));
     expect(getState().undo).toEqual([]);
-    await waitFor(() => expect(fake.decisionLog).toEqual([{ job: "j1", ds: [{ id: 31, keep: true }] }]));
+    await waitFor(() => expect(fake.decisionLog.filter((x) => x.job === "j1")).toEqual([{ job: "j1", ds: [{ id: 31, keep: true }] }]));
+    expect(fake.decisionsHeld("j6")).toEqual({ 31: true });
     expect(getState().behind?.single.name).toBe("c.txt");
     expect(getState().behind?.undo).toHaveLength(undo);
 

@@ -457,6 +457,16 @@ func (s *Service) DecideFindings(job string, decisions []app.FindingDecision) er
 	return publicError(core.DecideFindings(context.Background(), job, decisions))
 }
 
+// UndoDecision revokes the latest decision action (or withdraws the latest manual redaction) on a file.
+func (s *Service) UndoDecision(job string) (app.UndoResult, error) {
+	core, err := s.engine()
+	if err != nil {
+		return app.UndoResult{}, publicError(err)
+	}
+	res, err := core.UndoDecision(context.Background(), job)
+	return res, publicError(err)
+}
+
 // WithdrawManualRedaction undoes a manual redaction: the selection and its decision are taken back.
 func (s *Service) WithdrawManualRedaction(job string, finding int64) error {
 	core, err := s.engine()

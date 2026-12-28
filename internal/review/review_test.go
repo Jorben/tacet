@@ -848,3 +848,107 @@ func TestAWorkspaceFromBeforeTheSequenceIndexGetsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDecideItemsIsAtomicIdempotentAndUndoLastRevertsTheWholeAction(t *testing.T) {
+	f := setup(t)
+	ids := f.detect("j1", nf("u1", 0, "phone"), nf("u1", 9, "phone"), nf("u1", 18, "email"))
+	// A missing finding refuses the entire batch and bumps nothing.
+	if _, err := f.svc.DecideItems(ctx(), "b1", "j1", "bad", []ItemDecision{{Finding: ids[0], Keep: true}, {Finding: 99999, Keep: true}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing finding: %v", err)
+	}
+	if len(f.eff("j1")) != 0 || f.version("j1") != 0 {
+		t.Fatalf("refused DecideItems left %+v v%d", f.eff("j1"), f.version("j1"))
+	}
+
+	// Single decision on ids[0], then grouped action on ids[0] + ids[1].
+	if _, err := f.svc.DecideItem(ctx(), item("i1", "j1", ids[0], true)); err != nil {
+		t.Fatal(err)
+	}
+	if f.version("j1") != 1 {
+		t.Fatalf("version %d", f.version("j1"))
+	}
+	got1, err := f.svc.DecideItems(ctx(), "b1", "j1", "grp1", []ItemDecision{{Finding: ids[0], Keep: false}, {Finding: ids[1], Keep: true}})
+	if err != nil || len(got1) != 2 {
+		t.Fatalf("DecideItems: %v %v", got1, err)
+	}
+	if f.version("j1") != 2 {
+		t.Fatalf("DecideItems must bump version once, got %d", f.version("j1"))
+	}
+	// Retrying the same request returns the same decision ids without bumping.
+	got2, err := f.svc.DecideItems(ctx(), "b1", "j1", "grp1", []ItemDecision{{Finding: ids[0], Keep: false}, {Finding: ids[1], Keep: true}})
+	if err != nil || len(got2) != 2 || got2[0] != got1[0] || got2[1] != got1[1] || f.version("j1") != 2 {
+		t.Fatalf("retry DecideItems: %v vs %v err=%v v=%d", got2, got1, err, f.version("j1"))
+	}
+
+	// First UndoLast reverts the whole grouped action: ids[0] falls back to keep (i1), ids[1] falls back to undecided.
+	res, err := f.svc.UndoLast(ctx(), "u1", "j1")
+	if err != nil || !res.Undone || res.Manual || res.Remaining != 1 {
+		t.Fatalf("UndoLast grp1: %+v %v", res, err)
+	}
+	if len(res.Findings) != 2 || res.Findings[0] != (FindingState{ID: ids[0], Decision: "keep"}) || res.Findings[1] != (FindingState{ID: ids[1], Decision: ""}) {
+		t.Fatalf("post-undo states: %+v", res.Findings)
+	}
+	// Idempotent retry of the same undo request is a no-op.
+	if dup, err := f.svc.UndoLast(ctx(), "u1", "j1"); err != nil || dup.Undone || dup.Remaining != 1 {
+		t.Fatalf("retried UndoLast: %+v %v", dup, err)
+	}
+
+	// Second UndoLast reverts i1: ids[0] becomes undecided and Remaining reaches 0.
+	res2, err := f.svc.UndoLast(ctx(), "u2", "j1")
+	if err != nil || !res2.Undone || res2.Remaining != 0 || len(res2.Findings) != 1 || res2.Findings[0] != (FindingState{ID: ids[0], Decision: ""}) {
+		t.Fatalf("UndoLast i1: %+v %v", res2, err)
+	}
+	if len(f.eff("j1")) != 0 {
+		t.Fatalf("effective after full undo: %+v", f.eff("j1"))
+	}
+	// Third UndoLast reports ErrNotFound and bumps nothing.
+	vBefore := f.version("j1")
+	if _, err := f.svc.UndoLast(ctx(), "u3", "j1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UndoLast on empty stack: %v", err)
+	}
+	if f.version("j1") != vBefore {
+		t.Fatalf("empty UndoLast bumped version %d -> %d", vBefore, f.version("j1"))
+	}
+}
+
+func TestUndoLastWithdrawsManualRedactionAndDoesNotTouchMultiJobBulk(t *testing.T) {
+	f := setup(t)
+	j1 := f.detect("j1", nf("u1", 0, "phone"))
+	j2 := f.detect("j2", nf("u1", 0, "phone"))
+	// A bulk decision spanning both jobs must not be undone by single-file UndoLast on j1.
+	if _, _, err := f.svc.DecideBulk(ctx(), bulk("b_both", false, false, ScopeSpec{Kind: ScopeSelected, Refs: []Ref{{"j1", j1[0]}, {"j2", j2[0]}}})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.UndoLast(ctx(), "u_none", "j1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("multi-job bulk must not be undone by single-file UndoLast: %v", err)
+	}
+
+	// Add a manual finding, then toggle it to keep: 1st undo reverts the toggle, 2nd undo withdraws the manual finding.
+	mf, _, err := f.svc.AddManual(ctx(), ManualRequest{Request: "m1", Batch: "b1", Job: "j1", Unit: "u1", Version: 1, Start: 10, End: 14, Category: "person", Value: []byte("abcd")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.DecideItem(ctx(), item("i_keep_m", "j1", mf, true)); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := f.svc.UndoLast(ctx(), "u_m1", "j1")
+	if err != nil || !r1.Undone || r1.Manual || r1.Remaining != 1 {
+		t.Fatalf("first undo (keep on manual): %+v %v", r1, err)
+	}
+	if len(r1.Findings) != 1 || r1.Findings[0] != (FindingState{ID: mf, Decision: "redact"}) {
+		t.Fatalf("manual finding must fall back to redact: %+v", r1.Findings)
+	}
+	r2, err := f.svc.UndoLast(ctx(), "u_m2", "j1")
+	if err != nil || !r2.Undone || !r2.Manual || r2.Remaining != 0 {
+		t.Fatalf("second undo (withdraw manual): %+v %v", r2, err)
+	}
+	// The manual finding is gone from visible findings, while the multi-job bulk on j2 is untouched.
+	for _, p := range f.page("j1") {
+		if p.ID == mf {
+			t.Fatal("manual finding remained visible after UndoLast")
+		}
+	}
+	if len(f.eff("j2")) != 1 {
+		t.Fatalf("j2 bulk decision was disturbed: %+v", f.eff("j2"))
+	}
+}

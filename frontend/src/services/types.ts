@@ -59,6 +59,20 @@ export interface EngineFinding {
   decision?: string;
 }
 
+/** Effective decision on one candidate after a kernel-backed undo ("keep", "redact" or empty for default). */
+export interface EngineFindingState {
+  id: number;
+  decision?: string;
+}
+
+/** What the kernel reverted on UndoDecision. */
+export interface EngineUndoResult {
+  undone: boolean;
+  manual?: boolean;
+  remaining: number;
+  findings?: EngineFindingState[] | null;
+}
+
 /** One text unit of a document; start/end of its findings count UTF-16 code units of `text`. */
 export interface EngineUnit {
   seq: number;
@@ -288,7 +302,12 @@ export interface EngineService {
   configRollback(id: string, expected: number, restore: number): Promise<ConfigItem>;
   /** Runs a stored preset's detection over a text (at most 20000 characters); nothing is stored. */
   testPreset(preset: string, text: string): Promise<EnginePresetTest>;
+  /** Records a single immediate human decision on one candidate. */
+  decideFinding(job: string, finding: number, keep: boolean): Promise<void>;
+  /** Records a grouped delta of decisions as one atomic undoable action. */
   decide(job: string, decisions: { id: number; keep: boolean }[]): Promise<void>;
+  /** Reverts the last decision action (or manual redaction) on a file in the kernel. */
+  undoDecision(job: string): Promise<EngineUndoResult>;
   /** The per-file confirmation of strict mode: one file, never several at once. */
   confirm(job: string): Promise<void>;
   /** “跳过此文件”: one waiting file is left out of its batch and not exported. */

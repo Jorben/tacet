@@ -74,6 +74,7 @@ func (r *decisionRig) refused() {
 	for name, try := range map[string]func() error{
 		"DecideFindings": r.redact,
 		"DecideFinding":  func() error { return r.e.DecideFinding(r.ctx, r.job, r.finding, false) },
+		"UndoDecision":   func() error { _, err := r.e.UndoDecision(r.ctx, r.job); return err },
 		"AddManual":      func() error { _, err := r.e.AddManual(r.ctx, r.job, 1, 0, 2, "person"); return err },
 		"WithdrawManual": func() error { return r.e.WithdrawManual(r.ctx, r.job, r.finding) },
 	} {
@@ -473,5 +474,49 @@ func TestADecisionOnAFileThatDeliversNothingIsNotRefused(t *testing.T) {
 	}
 	if s := r.state(st.ID, 0); s != "skipped" {
 		t.Fatalf("the choice moved the file to %s", s)
+	}
+}
+
+// Kernel-backed UndoDecision reverts immediate granular decisions (and manual redactions) and re-resolves the file so
+// the delivered document reflects the reverted state. When nothing is left to undo, the file stays untouched.
+func TestUndoDecisionRevertsChoicesAndReResolvesTheDeliveredDocument(t *testing.T) {
+	r := newDecisionRig(t, "batch")
+	// Currently the kernel holds "keep" (1 decision). Toggle to "redact" via granular DecideFinding.
+	if err := r.e.DecideFinding(r.ctx, r.job, r.finding, false); err != nil {
+		t.Fatal(err)
+	}
+	if d := r.decisionInKernel(); d != "redact" {
+		t.Fatalf("after redact: %q", d)
+	}
+	// Undo reverts the redact back to keep.
+	u1, err := r.e.UndoDecision(r.ctx, r.job)
+	if err != nil || !u1.Undone || u1.Manual || u1.Remaining != 1 || len(u1.Findings) != 1 || u1.Findings[0] != (FindingState{ID: r.finding, Decision: "keep"}) {
+		t.Fatalf("first undo: %+v %v", u1, err)
+	}
+	if d := r.decisionInKernel(); d != "keep" {
+		t.Fatalf("after first undo: %q", d)
+	}
+	// Second undo reverts the initial keep back to undecided (default redact).
+	u2, err := r.e.UndoDecision(r.ctx, r.job)
+	if err != nil || !u2.Undone || u2.Remaining != 0 || len(u2.Findings) != 1 || u2.Findings[0] != (FindingState{ID: r.finding, Decision: ""}) {
+		t.Fatalf("second undo: %+v %v", u2, err)
+	}
+	// Wait for re-resolution, then calling UndoDecision with nothing left is a no-op that does not move the file.
+	if st, err := r.e.Wait(r.ctx, r.batch); err != nil || st.Files[0].State != "ready_to_publish" {
+		t.Fatalf("after second undo wait: %+v %v", st, err)
+	}
+	u3, err := r.e.UndoDecision(r.ctx, r.job)
+	if err != nil || u3.Undone || u3.Remaining != 0 {
+		t.Fatalf("empty undo: %+v %v", u3, err)
+	}
+	if s := r.state(r.batch, 0); s != "ready_to_publish" {
+		t.Fatalf("empty undo moved the file to %s", s)
+	}
+	// Publish delivers the redacted document (no phone number leaked).
+	if err := r.e.Publish(r.ctx, r.batch, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if doc := r.document(); strings.Contains(doc, phoneNumber) {
+		t.Fatalf("delivered document leaked number after undo: %q", doc)
 	}
 }

@@ -1,6 +1,6 @@
 import { Fragment, useSyncExternalStore } from "react";
 import { onRefusedChange, refusedJobs } from "../../actions/decisions";
-import { openDecisions, savedBatchId } from "../../actions/live";
+import { savedBatchId } from "../../actions/live";
 import { cleanWorkspace, confirmUpdate } from "../../actions/settings";
 import { saveAndQuit, stopAndQuit } from "../../actions/window";
 import { batchStatus } from "../../domain/batch";
@@ -164,11 +164,9 @@ export function CloseWindowDialog() {
   const batchKeep = useAppState((s) => unfinishedBatch(s)?.keep);
   const settingsKeep = useAppState((s) => s.settings.keep);
   const days = batchKeep && batchKeep !== "0" ? batchKeep : settingsKeep !== "0" ? settingsKeep : "7";
-  // choices the kernel can no longer take: the person's last word on them, whether a toast was seen or not
-  const lost = useAppState((s) => openDecisions(s).filter((o) => o.closed).map((o) => o.name), (a, b) => a.join("|") === b.join("|"));
   const onlyChoices = !files.length && !tasks.length;
   const subtitle = onlyChoices
-    ? (lost.length ? "关闭后这些修改不会保留；已导出的文件不受影响" : "“保存并关闭”会把还没保存的选择交给内核；已导出的文件不受影响")
+    ? "“保存并关闭”会等待并保存还没完成的选择；已导出的文件不受影响"
     : files.length
     ? `${files.length} 个文件的选择未能保存。“保存并关闭”会再试一次；“停止并清理”只清理这些文件的中间数据，其他任务保留 ${days} 天，下次打开继续；已导出的文件不受影响`
     : `保存后加密保留 ${days} 天，下次打开继续；停止将清理下列全部任务的中间数据，已导出的文件不受影响`;
@@ -176,10 +174,6 @@ export function CloseWindowDialog() {
     <Modal>
       <ModalHeader title={onlyChoices ? "有未保存的选择" : "有未完成的任务"} subtitle={subtitle} />
       <ModalBody>
-        {lost.length > 0 && <p className="muted sm">已开始导出或已导出，这里的修改不会进入导出文件：</p>}
-        {lost.map((name, i) => (
-          <TaskLine key={i}>{name}</TaskLine>
-        ))}
         {files.length > 0 && <p className="muted sm">“停止并清理”将清理：</p>}
         {files.map((f) => (
           <TaskLine key={f.job}>{f.inBatch ? f.name + " · " + f.inBatch + "中的文件" : f.name}</TaskLine>

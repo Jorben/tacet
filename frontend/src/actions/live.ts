@@ -4,7 +4,7 @@ import { isDraft, current, type Draft } from "immer";
 import { isSettled } from "../domain/batch";
 import { extOf, fmt } from "../domain/format";
 import {
-  buildLiveDocument, decisionsOf, decisionsOpenIn, GROUP_BLOCKED, GROUP_PASSWORD, GROUP_REVIEW, GROUP_STRICT, liveGroups, passwordWait, reasonLabel, staysClosed, toBatchFile,
+  buildLiveDocument, decisionsOpenIn, GROUP_BLOCKED, GROUP_PASSWORD, GROUP_REVIEW, GROUP_STRICT, liveGroups, passwordWait, reasonLabel, staysClosed, toBatchFile,
   unitOffsets, withDecisions,
 } from "../domain/live";
 import { createSingle } from "../domain/single";
@@ -15,7 +15,7 @@ import type { EngineBatch, EngineFile, EnginePagePreview, EngineService } from "
 import type { ManualSelection } from "../domain/single";
 import { getState, store, type AppState } from "../store";
 import { isWorking, keptTasks, refusedFiles, screenSingle, type RefusedFile } from "../store/selectors";
-import { allDecisionsSettled, decisionsSettled, forgetDecisions, refusalOf, refusedJobs, reopenDecisions, resendDecisions, sendDecisions, tooLateJobs, unsavedDecisions, type UnsavedDecisions } from "./decisions";
+import { allDecisionsSettled, decisionsSettled, forgetDecisions, isTooLateError, refusalOf, refusedJobs, reopenDecisions, resendDecisions, retryUnsavedIfIdle, sendDecisions, sendUndo, settleJobDecisions, tooLateJobs, unsavedDecisions, type Decisions, type UnsavedDecisions } from "./decisions";
 import { batchEntryStatus, shelveLiveBatch, shelveSingle, singleEntryStatus } from "./shelf";
 import { nextId, nextRunId } from "./timers";
 import { flushConfig, loadConfig, presetEngineId, refreshModels } from "./liveConfig";
@@ -90,32 +90,16 @@ export function takePaths(paths: string[]): void {
 const leftBehind = (what: string, working: boolean): string =>
   working ? what + "继续在后台处理，可在“最近”查看" : what + "已保存到“最近”，可稍后继续";
 
-/** Closes a file of the batch that is open: the choices go to the kernel, which redoes the file. There is no local copy
- *  to keep. What comes back, if there were choices to send, tells whether the kernel took them. */
+/** Closes an open file of the batch, restoring any single task behind it. Choices already went to the kernel when
+ *  clicked; only an idle previously refused/reopened delta is retried on leave. */
 export function leaveLiveFile(d: Draft<AppState>): Promise<boolean> | null {
   const s = d.single;
   if (!s?.live || s.from !== "batch") return null;
   const { job } = s.live;
   const { name } = s;
-  const findingOf = plain(s.live.findingOf);
-  const hits = plain(s.hits);
-  const changed = d.undo.length > 0 || !!s.live.sent;
   bringBackBehind(d);
-  if (!changed) return null;
-  return flushLiveDecisions(name, job, hits, findingOf);
-}
-
-interface OpenDecisions { job: string; name: string; hits: Single["hits"]; findingOf: number[]; closed: boolean }
-
-/** The choices on a task under review that the kernel does not have yet: without them there, a restart loses them. */
-function openDecisionsOf(s: Single | null | undefined, undo: readonly unknown[]): OpenDecisions | null {
-  if (!s?.live || s.phase !== "review" || !(undo.length > 0 || s.live.sent)) return null;
-  return { job: s.live.job, name: s.name, hits: plain(s.hits), findingOf: plain(s.live.findingOf), closed: !!s.live.closed };
-}
-
-/** Every choice on screen that only this window holds: the task on screen, and the one behind an open batch file. */
-export function openDecisions(s: AppState): OpenDecisions[] {
-  return [openDecisionsOf(s.single, s.undo), openDecisionsOf(s.behind?.single, s.behind?.undo ?? [])].filter((x): x is OpenDecisions => !!x);
+  const retry = retryUnsavedIfIdle(job);
+  return retry ? handleDecisionOutcome(name, job, retry) : null;
 }
 
 /** The files of every task still kept for the person: a refused write on any other has nothing left to save. */
@@ -127,15 +111,16 @@ function keptJobs(s: AppState): Set<string> {
 const refusedScope = (files: RefusedFile[]): string =>
   "「" + files[0]!.name + "」" + (files.length > 1 ? "等 " + files.length + " 个文件" : "");
 
-const LATE = "已开始导出或已导出，这次修改没有保存，不会进入导出文件";
-
-/** The files whose choices came too late that the person knows of: told when the write was refused, or by the screen. */
-export function lateChoicesKnown(): Set<string> {
-  return new Set([...tooLateJobs(), ...openDecisions(getState()).filter((o) => o.closed).map((o) => o.job)]);
-}
+const LATE = "已开始导出或已导出，这次修改不会生效，未能保存且不会进入导出文件";
 
 /** Refused as too late since `known`, so nobody has been told: the window must not go away over it. */
 const lateNews = (known: ReadonlySet<string>): RefusedFile[] => refusedFiles(getState(), tooLateJobs().filter((job) => !known.has(job)));
+
+function markClosedJob(job: string): void {
+  store.update((d) => {
+    [d.single, d.behind?.single].forEach((x) => { if (x?.live?.job === job) x.live.closed = true; });
+  });
+}
 
 function markClosed(files: RefusedFile[]): void {
   store.update((d) => {
@@ -153,16 +138,117 @@ export function tellLateChoices(known: ReadonlySet<string>): boolean {
   return true;
 }
 
-/** Hands choices to the kernel before the window goes away. False, having said so, if the kernel did not take them. */
-export async function saveOpenDecisions(open: OpenDecisions[]): Promise<boolean> {
-  const known = lateChoicesKnown();
+function markDecidedOnScreen(job: string, ids: number[]): void {
+  if (!ids.length) return;
+  const done = new Set(ids);
+  store.update((d) => {
+    const prune = (x: Draft<Single> | null | undefined) => {
+      if (x?.live?.job === job && x.live.undecided?.length) {
+        x.live.undecided = x.live.undecided.filter((id) => !done.has(id));
+      }
+    };
+    prune(d.single);
+    prune(d.behind?.single);
+    d.history.forEach((h) => { if (h.k === "file" && h.park) prune(h.saved as Draft<Single>); });
+  });
+}
+
+function undecidedChoicesOf(s: Single): Decisions {
+  const pending = s.live?.undecided;
+  if (!pending?.length) return [];
+  const want = new Set(pending);
+  const out: Decisions = [];
+  s.live!.findingOf.forEach((fid, i) => {
+    if (want.has(fid) && s.hits[i]) out.push({ id: fid, keep: s.hits[i]!.state === "keep" });
+  });
+  return out;
+}
+
+function handleDecisionOutcome(name: string, job: string, write: Promise<void>): Promise<boolean> {
+  return write.then(
+    () => true,
+    (err) => {
+      if (isTooLateError(err)) {
+        markClosedJob(job);
+        closePop();
+        toast("「" + name + "」" + LATE);
+      } else {
+        toast("「" + name + "」的选择未能保存：" + errorText(err));
+      }
+      return false;
+    },
+  );
+}
+
+/** Sends granular choices immediately to the kernel as the user clicks. Switches to read-only at once on
+ *  DECISIONS_CLOSED and surfaces any other refusal immediately. */
+export function commitLiveDecisions(name: string, job: string, ds: Decisions): Promise<boolean> {
+  if (!ds.length) return Promise.resolve(true);
+  markDecidedOnScreen(job, ds.map((d) => d.id));
+  return handleDecisionOutcome(name, job, sendDecisions(job, ds));
+}
+
+/** Kernel-backed undo for a live file: revokes the last decision action (or manual redaction) in the kernel and
+ *  applies the returned state to the screen. Refusals keep the undo stack intact. */
+export async function undoLiveDecision(): Promise<boolean> {
+  const s = getState().single;
+  if (!s?.live) return false;
+  const { job } = s.live;
+  const { name, runId } = s;
+  try {
+    const res = await sendUndo(job);
+    if (res.manual) {
+      const { units, truncated } = await loadUnits(job);
+      const unsaved = unsavedDecisions(job);
+      store.update((d) => {
+        const x = d.single;
+        if (!x || x.runId !== runId) return;
+        const doc = buildLiveDocument(unsaved ? withDecisions(units, unsaved) : units, x.ext);
+        Object.assign(x, { pages: doc.pages, hits: doc.hits });
+        x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated };
+        d.undo.pop();
+      });
+      return true;
+    }
+    if (!res.undone) {
+      store.update((d) => { if (d.single?.runId === runId) d.undo = []; });
+      return false;
+    }
+    const byId = new Map((res.findings ?? []).map((f) => [f.id, f.decision === "keep" ? "keep" as const : "redact" as const]));
+    const nowUndecided = (res.findings ?? []).filter((f) => !f.decision).map((f) => f.id);
+    store.update((d) => {
+      const x = d.single;
+      if (!x || x.runId !== runId) return;
+      x.live!.findingOf.forEach((fid, i) => {
+        const next = byId.get(fid);
+        if (next && x.hits[i]) x.hits[i]!.state = next;
+      });
+      if (nowUndecided.length) {
+        const cur = new Set(x.live!.undecided ?? []);
+        nowUndecided.forEach((id) => cur.add(id));
+        x.live!.undecided = [...cur];
+      }
+      d.undo.pop();
+    });
+    return true;
+  } catch (err) {
+    if (isTooLateError(err)) {
+      markClosedJob(job);
+      closePop();
+      toast("「" + name + "」" + LATE);
+    } else {
+      toast(errorText(err));
+    }
+    return false;
+  }
+}
+
+/** Waits for in-flight writes and resends any refused writes on kept tasks before closing the window.
+ *  Returns false (having said so) if any kept write is still refused or newly refused as too late. */
+export async function settleAndSaveDecisions(): Promise<boolean> {
+  const known = new Set(tooLateJobs());
   const inKept = (list: UnsavedDecisions[]) => { const kept = keptJobs(getState()); return list.filter((u) => kept.has(u.job)); };
-  // The choices on screen go now, not after the wait: one made during it has to land after them.
-  open.forEach((o) => { void sendDecisions(o.job, decisionsOf(o.hits, { findingOf: o.findingOf })).catch(() => {}); });
-  // Only this window holds what was refused, so it goes again, now that nothing newer can be ahead of it. A file on
-  // screen has just been sent: its failure is what the person is told below.
-  const onScreen = new Set(open.map((o) => o.job));
-  resendDecisions(inKept(await allDecisionsSettled()).map((u) => u.job).filter((job) => !onScreen.has(job)));
+  resendDecisions(inKept(await allDecisionsSettled()).map((u) => u.job));
   const [refused] = inKept(await allDecisionsSettled());
   if (!refused) return !tellLateChoices(known);
   const files = refusedFiles(getState(), refusedJobs());
@@ -182,11 +268,11 @@ function followFile(f: Pick<EngineFile, "id" | "state">): void {
   const was = !!s.live.closed;
   const closed = staysClosed(was, f.state);
   if (closed === was) return;
-  const changed = !!openDecisionsOf(s, getState().undo);
+  const lost = !!unsavedDecisions(f.id) || tooLateJobs().includes(f.id);
   store.update((d) => { if (d.single?.live?.job === f.id) d.single.live.closed = closed; });
   if (!closed) { toast("「" + s.name + "」导出未完成，可以继续修改"); return; }
   closePop();
-  toast("「" + s.name + "」" + (changed ? LATE : READ_ONLY));
+  toast("「" + s.name + "」" + (lost ? LATE : READ_ONLY));
 }
 
 /** The files of a batch among those whose choices the kernel has not taken. */
@@ -230,15 +316,10 @@ function rereadSingle(batch: string): void {
   if (e) void e.status(batch, 10).then(syncSingle).catch(() => {});
 }
 
-/** The single task on screen leaves for “最近”, and goes on if it is under way. A file of the batch that is open is
- *  closed first. What was chosen on it goes to the kernel, which redoes the file: “最近” has to survive a restart. */
+/** The single task on screen leaves for “最近”, and goes on if it is under way. Choices already went to the kernel
+ *  when clicked, so shelving never hoards or flushes them. */
 export function shelveScreenSingle(d: Draft<AppState>): void {
   leaveLiveFile(d);
-  const open = openDecisionsOf(d.single as Single | null, d.undo);
-  if (open) {
-    d.single!.live!.sent = true;
-    flushLiveDecisions(d.single!.name, open.job, open.hits, open.findingOf);
-  }
   const s = d.single;
   const reread = (s?.phase === "processing" && !s.live?.locked) || s?.live?.closed ? s?.live?.batch : undefined;
   shelveSingle(d);
@@ -551,7 +632,7 @@ async function showReview(runId: number, job: string): Promise<void> {
       const x = d.single;
       if (!x || x.runId !== runId) return;
       Object.assign(x, { pages: doc.pages, hits: doc.hits, imgs: [], phase: "review", stage: 0, sp: 0 });
-      x.live = { ...x.live!, job, findingOf: doc.findingOf, seqOf: doc.seqOf, truncated, raster: raster?.doc };
+      x.live = { ...x.live!, job, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated, raster: raster?.doc };
     });
     if (truncated && !stale()) toast("文档较长，只显示前一部分；其余内容按方案自动处理");
   } catch (err) {
@@ -574,7 +655,7 @@ function finishSingle(runId: number, f: EngineFile): void {
   });
 }
 
-/** Sends every choice to the kernel, authorizes publishing and waits for the events to end the task. */
+/** Ensures all choices have landed in the kernel, authorizes publishing and waits for the events to end the task. */
 export async function exportLiveSingle(): Promise<void> {
   const e = liveEngine()!;
   const s = getState().single;
@@ -585,7 +666,17 @@ export async function exportLiveSingle(): Promise<void> {
   closePop();
   store.update((d) => { if (d.single?.runId === runId) { d.single.phase = "exporting"; d.single.stage = 0; d.single.sp = 30; } });
   try {
-    await sendDecisions(job, decisionsOf(s.hits, s.live));
+    await settleJobDecisions(job);
+    const cur = getState().single?.runId === runId
+      ? getState().single!
+      : getState().behind?.single.runId === runId
+        ? getState().behind!.single
+        : (shelvedRun(getState(), runId)?.saved as Single | undefined);
+    const remaining = cur ? undecidedChoicesOf(cur) : [];
+    if (remaining.length) {
+      await sendDecisions(job, remaining);
+      markDecidedOnScreen(job, remaining.map((d) => d.id));
+    }
     await e.publish(batch, false, out);
     await e.retry(batch, [job]); // a file that stopped goes again; one that did not is left as it is
     await syncSingle(await e.status(batch, 10));
@@ -620,19 +711,21 @@ export async function addLiveManual(type: CategoryId, sel: ManualSelection): Pro
   const seq = s.live.seqOf[pi]?.[bi];
   if (!block || seq == null) return false;
   const [start, end] = unitOffsets(block, s.hits, si, sel.st, sel.en);
+  const { job } = s.live;
   const runId = s.runId;
   try {
-    const finding = await e.addManual(s.live.job, seq, start, end, type);
-    const { units, truncated } = await loadUnits(s.live.job);
+    await decisionsSettled(job);
+    const finding = await e.addManual(job, seq, start, end, type);
+    const { units, truncated } = await loadUnits(job);
+    const unsaved = unsavedDecisions(job);
     store.update((d) => {
       const x = d.single;
       if (!x || x.runId !== runId) return;
-      const doc = buildLiveDocument(units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
+      const doc = buildLiveDocument(unsaved ? withDecisions(units, unsaved) : units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
       Object.assign(x, { pages: doc.pages, hits: doc.hits });
-      x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, truncated };
-      // The document was read again, so earlier snapshots no longer match its hits; what can be undone
-      // from here on is this selection, which the kernel takes back (FR-22).
-      d.undo = [{ hits: plain(x.hits), pages: plain(x.pages), imgs: plain(x.imgs), catAct: plain(x.catAct), manual: finding }];
+      x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated };
+      d.undo.push({ hits: plain(x.hits), pages: plain(x.pages), imgs: plain(x.imgs), catAct: plain(x.catAct), manual: finding });
+      if (d.undo.length > 50) d.undo.shift();
     });
     return true;
   } catch (err) {
@@ -641,39 +734,32 @@ export async function addLiveManual(type: CategoryId, sel: ManualSelection): Pro
   }
 }
 
-/** Undo of a manual redaction: the kernel takes the selection back and the document is read again, keeping
- *  the choices made on the other candidates. The undo entry goes only once the kernel agreed. */
+/** Undo of a manual redaction: the kernel takes the selection back and the document is read again. The undo entry
+ *  is popped only once the kernel agreed. */
 export async function withdrawLiveManual(finding: number): Promise<boolean> {
   const e = liveEngine();
   const s = getState().single;
   if (!e || !s?.live) return false;
+  const { job } = s.live;
   const runId = s.runId;
   try {
-    await e.withdrawManual(s.live.job, finding);
-    const { units, truncated } = await loadUnits(s.live.job);
+    await decisionsSettled(job);
+    await e.withdrawManual(job, finding);
+    const { units, truncated } = await loadUnits(job);
+    const unsaved = unsavedDecisions(job);
     store.update((d) => {
       const x = d.single;
       if (!x || x.runId !== runId) return;
-      const doc = buildLiveDocument(units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
+      const doc = buildLiveDocument(unsaved ? withDecisions(units, unsaved) : units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
       Object.assign(x, { pages: doc.pages, hits: doc.hits });
-      // nothing is left to undo, but the choices made before the selection still have to reach the kernel
-      x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, truncated, sent: true };
-      d.undo = [];
+      x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated };
+      d.undo.pop();
     });
     return true;
   } catch (err) {
     toast(errorText(err));
     return false;
   }
-}
-
-/** Decisions of a file opened from a batch are written to the kernel when the person leaves it. Whether it took them
- *  comes back; a refusal has been told by then. */
-export function flushLiveDecisions(name: string, job: string, hits: Single["hits"], findingOf: number[]): Promise<boolean> {
-  return sendDecisions(job, decisionsOf(hits, { findingOf })).then(() => true, (err) => {
-    toast("「" + name + "」的选择未能保存：" + errorText(err));
-    return false;
-  });
 }
 
 /** “跳过此文件”: the file is left out of the batch and not exported. False when the kernel refused. */
@@ -701,17 +787,18 @@ export async function skipLiveBatchFile(): Promise<void> {
   await skipLive(job);
 }
 
-/** Strict mode, from the file's review: sends the choices, then confirms this one file for export. */
+/** Strict mode, from the file's review: ensures choices landed, confirms any remaining undecided findings, then confirms this one file for export. */
 export async function confirmLiveBatchFile(): Promise<void> {
   const e = liveEngine();
   const s = getState().single;
   if (!e || !s?.live || s.from !== "batch") return;
   const { job } = s.live;
-  const ds = decisionsOf(s.hits, s.live);
+  const remaining = undecidedChoicesOf(s);
   closePop();
   store.update((d) => { bringBackBehind(d); d.view = "batch"; });
   try {
-    await sendDecisions(job, ds);
+    await settleJobDecisions(job);
+    if (remaining.length) await sendDecisions(job, remaining);
     await e.confirm(job);
     toast("已确认 · 该文件将导出");
   } catch (err) { toast(errorText(err)); }
@@ -1051,13 +1138,9 @@ async function discardLiveFile(job: string): Promise<boolean> {
 }
 
 /** “停止并清理” with choices the kernel refused: those files go, a single task as a whole, and every other task is kept
- *  as “保存并关闭” keeps it, with what only this window holds handed to the kernel first. `named` is what the person was
- *  told goes: it does, even if a write of it has landed since. A file refused while this saves goes too: there is no
- *  window left to hold its choices. */
+ *  as “保存并关闭” keeps it. `named` is what the person was told goes: it does, even if a write of it has landed since.
+ *  A file refused while settling goes too: there is no window left to hold its choices. */
 export async function discardRefused(named: RefusedFile[]): Promise<void> {
-  openDecisions(getState()).forEach((o) => {
-    void sendDecisions(o.job, decisionsOf(o.hits, { findingOf: o.findingOf })).catch(() => {});
-  });
   await allDecisionsSettled();
   const late = refusedFiles(getState(), refusedJobs()).filter((f) => !named.some((n) => n.job === f.job));
   const files = [...named, ...late];
@@ -1141,7 +1224,7 @@ export async function openLiveFile(fi: number): Promise<void> {
       if (d.single && d.single.from !== "batch" && !d.behind) d.behind = { single: plain(d.single), undo: plain(d.undo) };
       d.single = createSingle(f.name, f.ext, undefined, { mode: d.docMode, preset: d.batch!.preset, modelId: null }, {
         phase: "review", from: "batch", bfi: fi, runId, size: "", out: d.batch!.out, pages: doc.pages, hits: doc.hits, imgs: [],
-        live: { batch: batchId, job, findingOf: doc.findingOf, seqOf: doc.seqOf, truncated, raster: raster?.doc, sent: !!unsaved },
+        live: { batch: batchId, job, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated, raster: raster?.doc },
       });
       d.undo = [];
       d.view = "single";

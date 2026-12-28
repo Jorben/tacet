@@ -15,7 +15,7 @@ import { leaveBatchFile, reportLeftBatchFile } from "./batch";
 import { enterBatchReview } from "./review";
 import { needModel } from "./models";
 import { openSubpage } from "./navigation";
-import { addLiveManual, cancelLiveSingle, chooseOutputFolder, exportLiveSingle, READ_ONLY, withdrawLiveManual } from "./live";
+import { addLiveManual, cancelLiveSingle, chooseOutputFolder, commitLiveDecisions, exportLiveSingle, READ_ONLY, undoLiveDecision, withdrawLiveManual } from "./live";
 
 const plain = <T,>(v: T): T => (isDraft(v) ? (current(v as Draft<T>) as T) : v);
 
@@ -116,9 +116,10 @@ function readOnly(): boolean {
 export function undoSingle(): void {
   const u = getState().undo.at(-1);
   if (!u || readOnly()) return;
-  if (u.manual != null && getState().single?.live) {
+  if (getState().single?.live) {
     closePop();
-    void withdrawLiveManual(u.manual).then((ok) => { if (ok) toast("已撤销"); });
+    const run = u.manual != null ? withdrawLiveManual(u.manual) : undoLiveDecision();
+    void run.then((ok) => { if (ok) toast("已撤销"); });
     return;
   }
   store.update((d) => {
@@ -210,13 +211,19 @@ export function setHitState(state: "keep" | "redact"): void {
   const s = getState().single;
   const h = s?.hits[s.focus];
   if (!s || !h) return;
+  let delta: { id: number; keep: boolean }[] = [];
   let n = 1;
   const decided = decide((x) => {
     const targets = x.sameAll ? sameValueHits(x, x.hits[x.focus]!) : [x.hits[x.focus]!];
     targets.forEach((t) => { t.state = state; t.seen = true; });
     n = targets.length;
+    if (x.live) {
+      delta = targets.map((t) => ({ id: x.live!.findingOf[t.id]!, keep: state === "keep" })).filter((d) => d.id != null);
+    }
   });
-  if (decided) toast((state === "keep" ? "保留" : "涂抹") + (n > 1 ? " " + n + " 处" : ""), undoSingle);
+  if (!decided) return;
+  toast((state === "keep" ? "保留" : "涂抹") + (n > 1 ? " " + n + " 处" : ""), undoSingle);
+  if (s.live && delta.length) void commitLiveDecisions(s.name, s.live.job, delta);
 }
 
 export function toggleFocusedHit(): void {
@@ -279,14 +286,25 @@ export function openCategoryMenu(anchor: PopAnchor, t: CategoryId): void {
       { l: "全部保留", k: "keepAll" },
     ];
   openMenu(anchor, items, (it) => {
+    let delta: { id: number; keep: boolean }[] = [];
     const decided = decide((x) => {
-      if (it.k === "keepAll") x.hits.forEach((h) => { if (h.type === t) { h.state = "keep"; h.seen = true; } });
-      else {
+      if (it.k === "keepAll") {
+        x.hits.forEach((h) => {
+          if (h.type === t) {
+            h.state = "keep";
+            h.seen = true;
+            if (x.live && x.live.findingOf[h.id] != null) delta.push({ id: x.live.findingOf[h.id]!, keep: true });
+          }
+        });
+      } else {
         x.catAct[t] = it.k as Treatment;
         if (x.mode === "orig" && it.k === "ph") x.mode = "fx";
       }
     });
-    if (decided && it.k === "keepAll") toast("保留全部" + name, undoSingle);
+    if (decided && it.k === "keepAll") {
+      toast("保留全部" + name, undoSingle);
+      if (s.live && delta.length) void commitLiveDecisions(s.name, s.live.job, delta);
+    }
   }, { alignRight: true });
 }
 

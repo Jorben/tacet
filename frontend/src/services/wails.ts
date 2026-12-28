@@ -1,6 +1,6 @@
 import { Application, Browser, Events, System, Window } from "@wailsio/runtime";
 import * as G from "../../bindings/github.com/jorben/tacet/internal/gui/service";
-import type { EngineCategory, EngineModelRuntime, EnginePlugin, EngineSettings, ConfigItem, ConfigVersion, EnginePresetTest, EngineBatch, EnginePagePreview, EngineFile, EngineService, HostKind, TacetService } from "./types";
+import type { EngineCategory, EngineModelRuntime, EnginePlugin, EngineSettings, ConfigItem, ConfigVersion, EnginePresetTest, EngineBatch, EnginePagePreview, EngineFile, EngineService, EngineUndoResult, HostKind, TacetService } from "./types";
 
 /** Must match internal/gui/window.go EventCloseRequested. */
 export const EVENT_CLOSE_REQUESTED = "tacet:close-requested";
@@ -66,7 +66,9 @@ const engine: EngineService = {
   async configHistory(id) { return ((await G.ConfigHistory(id)) ?? []) as ConfigVersion[]; },
   configRollback: (id, v, r) => G.ConfigRollback(id, v, r) as Promise<ConfigItem>,
   testPreset: (preset, text) => G.TestPreset(preset, text) as Promise<EnginePresetTest>,
+  decideFinding: (job, finding, keep) => G.DecideFinding(job, finding, keep),
   decide: (job, ds) => G.DecideFindings(job, ds as any),
+  undoDecision: (job) => G.UndoDecision(job) as Promise<EngineUndoResult>,
   confirm: (job) => G.ConfirmFile(job),
   skip: (job) => G.SkipFile(job),
   addManual: (job, seq, start, end, category) => G.AddManualRedaction(job, seq, start, end, category),

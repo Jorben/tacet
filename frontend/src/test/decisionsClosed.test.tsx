@@ -195,14 +195,15 @@ describe("保存并关闭遇到 DECISIONS_CLOSED：先说一次，再点才退�
 });
 
 describe("打开的文件进入发布或已完成：立刻提示并转只读", () => {
-  it("文件在后台完成，人还开着它：立刻提示；有未发送的选择时不直接退出，对话框点名；确认后才退", async () => {
+  it("文件在后台完成，人还开着它：写入在路上时不直接退出，等它返回太晚先提示，再点才退", async () => {
     await ready();
     await openSecond();
+    const [held, release] = gate();
+    fake.decideGateOf.set("j2", held);
     choose(0, "redact");
     act(() => dismissToast());
     await setRows("completed", "completed");
     expect(toastText()).toContain("b.txt");
-    expect(toastText()).toContain(NOT_IN_OUTPUT);
     expect(single().live!.closed).toBe(true);
     expect(page()).toContain("现在只读");
 
@@ -211,12 +212,16 @@ describe("打开的文件进入发布或已完成：立刻提示并转只读", (
     expect(modal()?.type).toBe("closeWindow");
     const dialog = document.querySelector("#layer .modal")!.textContent!;
     expect(dialog).toContain("有未保存的选择");
-    expect(dialog).toContain("这里的修改不会进入导出文件");
-    expect(dialog).toContain("b.txt");
 
     act(() => button("保存并关闭").click());
-    await waitFor(() => expect(quit.n).toBe(1));
+    release();
+    await waitFor(() => expect(toastText()).toContain(NOT_IN_OUTPUT));
+    await settle();
+    expect(quit.n).toBe(0);
     expect(fake.kernelDecisions.get(31)).toBe(true);
+
+    act(() => requestQuit());
+    await waitFor(() => expect(quit.n).toBe(1));
   });
 
   it("进入发布时同样立刻提示；没有改动时不说修改落空", async () => {
@@ -287,7 +292,9 @@ describe("打开的文件进入发布或已完成：立刻提示并转只读", (
     await ready();
     await openSecond();
     choose(0, "redact");
+    await waitFor(() => expect(decides()).toBe(1));
     await setRows("publishing", "publishing");
+    const before = decides();
     const undoBefore = getState().undo.length;
     const tried = () => {
       expect(single().hits[0]!.state).toBe("redact");
@@ -314,7 +321,7 @@ describe("打开的文件进入发布或已完成：立刻提示并转只读", (
     tried();
     expect(document.querySelector<HTMLButtonElement>('button[aria-label="撤销"]')!.disabled).toBe(true);
 
-    expect(decides()).toBe(0);
+    expect(decides()).toBe(before);
     act(() => button("返回批次").click());
     await waitFor(() => expect(getState().view).toBe("batch"));
   });
@@ -551,28 +558,31 @@ describe("退出和只读的其余入口", () => {
     expect(dialogText()).toContain("未能保存");
   });
 
-  it("开着批次文件时，背后的单文件被拒为太晚：说一次；再关窗时对话框也点名它已来不及", async () => {
+  it("开着批次文件时，背后的单文件在途写入被拒为太晚：先说一次且不退出，再点才退", async () => {
     await ready();
     fake.units = [unit(1, "电话 13812345678", [{ id: 51, start: 3, end: 14 }])];
     fake.nextRows = [fake.row(0, "awaiting_review", { id: "q1", pending: 1 })];
     takePaths(["/d/q.txt"]);
     await waitFor(() => { expect(single()?.name).toBe("q.txt"); expect(single().phase).toBe("review"); });
     const task = single().live!.batch;
+    const [held, release] = gate();
+    fake.decideGateOf.set("q1", held);
+    fake.decideFailsOf.set("q1", new Error("DECISIONS_CLOSED"));
     choose(0, "keep");
     fake.units = [unit(1, "电话 13812345678", [{ id: 31, start: 3, end: 14 }])];
     act(() => openBatchFile(1));
     await waitFor(() => expect(getState().behind?.single.live?.batch).toBe(task));
-    fake.decideFailsOf.set("q1", new Error("DECISIONS_CLOSED"));
     act(() => dismissToast());
 
     saveAndCloseByHand();
+    release();
     await waitFor(() => expect(toastText()).toContain(NOT_IN_OUTPUT));
     expect(toastText()).toContain("q.txt");
     expect(quit.n).toBe(0);
+    expect(getState().behind?.single.live?.closed).toBe(true);
 
-    act(() => requestQuit());
-    expect(dialogText()).toContain("这里的修改不会进入导出文件");
-    expect(dialogText()).toContain("q.txt");
+    saveAndCloseByHand();
+    await waitFor(() => expect(quit.n).toBe(1));
   });
 
   it("只读的单文件：⌘↩ 不开始导出，不发写入，说明原因", async () => {

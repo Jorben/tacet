@@ -119,6 +119,8 @@ export interface LiveSingle {
   job: string;
   /** Engine finding id of each hit, by hit id. */
   findingOf: number[];
+  /** Engine finding ids that have not yet received an explicit decision in the kernel (confirmed on export). */
+  undecided?: number[];
   /** Engine unit sequence number of each block, by page and block. */
   seqOf: number[][];
   /** Only the first part of a very long document is shown. */
@@ -133,9 +135,6 @@ export interface LiveSingle {
   /** The kernel takes no more choices on this file, its document is going or has gone out: the screen is read-only.
    *  What is on it stays, for the case that the publish fails and the file comes back. */
   closed?: boolean;
-  /** The kernel may hold other choices than the screen although nothing is left to undo (they went to it when the
-   *  task left the screen, or a withdrawn selection emptied the undo list): leaving has to send them again. */
-  sent?: boolean;
 }
 
 /* ── Models, presets, rule sets, plugins ──────────────────────────────────── */

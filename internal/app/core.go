@@ -127,6 +127,20 @@ type FindingDecision struct {
 	Keep bool  `json:"keep"`
 }
 
+// FindingState is the effective decision on one candidate after an undo ("keep", "redact" or empty for default).
+type FindingState struct {
+	ID       int64  `json:"id"`
+	Decision string `json:"decision,omitempty"`
+}
+
+// UndoResult reports what UndoDecision reverted on a file.
+type UndoResult struct {
+	Undone    bool           `json:"undone"`
+	Manual    bool           `json:"manual,omitempty"`
+	Remaining int            `json:"remaining"`
+	Findings  []FindingState `json:"findings,omitempty"`
+}
+
 // PreviewBox is the place of one candidate on a rendered page: pixels of the image, left,
 // top, right, bottom.
 type PreviewBox struct {
@@ -271,6 +285,9 @@ type Core interface {
 	// DecideFindings records many decisions and redoes the file once. A nil answer means the file follows them;
 	// one whose document has gone out or is going out answers ErrDecisionsClosed and nothing is written.
 	DecideFindings(ctx context.Context, job string, decisions []FindingDecision) error
+	// UndoDecision revokes the last decision action (or withdraws the last manual redaction) on a file
+	// and redoes the file once. Refused with ErrDecisionsClosed once the document is going or has gone out.
+	UndoDecision(ctx context.Context, job string) (UndoResult, error)
 	// ConfirmFile gives the per-file confirmation of strict mode; never for several files at once.
 	ConfirmFile(ctx context.Context, job string) error
 	// Skip leaves one file out of its batch: it is not exported (requirements 2.3, the one alternative to

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
 import { cleanBatchStub } from "./liveFake";
-import { addManualRedaction, clickHit, exportSingle, setViewMode, undoSingle } from "../actions/single";
+import { addManualRedaction, clickHit, exportSingle, focusHit, setHitState, setViewMode, undoSingle } from "../actions/single";
 import { openBatchFile, setBatchMode, startBatch, togglePause } from "../actions/batch";
 import { openLiveGroup, restoreUnfinished, startLive, takePaths, unlockLive } from "../actions/live";
 import { resumeBatch } from "../actions/batch";
@@ -53,11 +53,12 @@ describe("真实引擎：单文件", () => {
     expect(single().hits).toHaveLength(2);
     expect(single().live).toMatchObject({ job: "j1", findingOf: [11, 12] });
 
-    // keep the second candidate, then export
-    act(() => store.update((d) => { d.single!.hits[1]!.state = "keep"; }));
+    // keep the second candidate immediately, then export (undecided first candidate is confirmed on export)
+    act(() => { focusHit(1); setHitState("keep"); });
+    await waitFor(() => expect(fake.kernelDecisions.get(12)).toBe(true));
     exportSingle();
     await waitFor(() => expect(fake.calls).toContain("publish"));
-    expect(fake.decisions).toEqual([{ id: 11, keep: false }, { id: 12, keep: true }]);
+    expect(fake.decisionsHeld("j1")).toEqual({ 11: false, 12: true });
     expect(fake.published).toEqual({ partial: false, dir: "/Users/x/Desktop/Tacet 已脱敏" });
     expect(single().phase).toBe("exporting");
 
@@ -134,7 +135,8 @@ describe("真实引擎：单文件", () => {
     await waitFor(() => expect(fake.calls).toContain("start"));
     await fake.emit("ready_to_publish");
     await waitFor(() => expect(single().phase).toBe("review"));
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
+    await waitFor(() => expect(fake.kernelDecisions.get(11)).toBe(true));
     // after the load the kernel also knows the manual candidate
     fake.afterManual = [unit(1, "😀张三 电话 13812345678", [{ id: 11, start: 8, end: 19, category: "phone" }, { id: 12, start: 2, end: 4, category: "person", source: "manual" }])];
     addManualRedaction("person", { k: "0.0.0", st: 2, en: 4, text: "张三" });
@@ -142,8 +144,9 @@ describe("真实引擎：单文件", () => {
     expect(fake.manual).toEqual({ job: "j1", seq: 1, start: 2, end: 4, category: "person" });
     await waitFor(() => expect(single().hits).toHaveLength(2));
     expect(single().hits.map((h) => [h.type, h.state, !!h.manual])).toEqual([["person", "redact", true], ["phone", "keep", false]]);
-    // what can be undone now is the selection itself (earlier snapshots no longer match the document)
-    expect(getState().undo.map((u) => u.manual)).toEqual([12]);
+    // kernel-backed undo keeps earlier decisions undoable behind the manual selection
+    expect(getState().undo.at(-1)?.manual).toBe(12);
+    expect(getState().undo).toHaveLength(2);
   });
 
   it("撤销人工涂抹：引擎撤回该选区，文档重新读取且保留其他选择；引擎拒绝时撤销项保留", async () => {
@@ -234,15 +237,17 @@ describe("真实引擎：PDF 页面预览", () => {
     }
   });
 
-  it("保留/涂抹改变框的样式，不触发重新渲染；决定随导出交给引擎", async () => {
+  it("保留/涂抹改变框的样式，不触发重新渲染；决定立刻交给引擎，未决项随导出确认", async () => {
     await openPdf();
     await waitFor(() => expect(document.querySelectorAll("button.rbox").length).toBeGreaterThan(1));
     const before = fake.calls.filter((c) => c.startsWith("preview:")).length;
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; }));
+    act(() => { focusHit(0); setHitState("keep"); });
+    await waitFor(() => expect(fake.kernelDecisions.get(11)).toBe(true));
     expect(document.querySelector("button.rbox.keep")).toBeTruthy();
     expect(fake.calls.filter((c) => c.startsWith("preview:")).length).toBe(before);
     exportSingle();
-    await waitFor(() => expect(fake.decisions).toEqual([{ id: 11, keep: true }, { id: 12, keep: false }]));
+    await waitFor(() => expect(fake.published).toBeTruthy());
+    expect(fake.decisionsHeld("j1")).toEqual({ 11: true, 12: false });
   });
 
   it("页面不能渲染时回到文本显示并说明，而不是显示空白", async () => {
@@ -358,7 +363,7 @@ describe("真实引擎：批次", () => {
     expect(batch().phase).toBe("result"); // nothing left that is running; one file waits for a person
   });
 
-  it("需要复核的文件打开真实文档；离开时把选择交给引擎", async () => {
+  it("需要复核的文件打开真实文档；选择立刻交给引擎", async () => {
     fake.rows = rows([["preflighted"], ["preflighted"]]);
     takePaths(paths.slice(0, 2));
     await waitFor(() => expect(batch()?.live?.id).toBe("b0001"));
@@ -372,10 +377,10 @@ describe("真实引擎：批次", () => {
     await waitFor(() => expect(single()?.from).toBe("batch"));
     expect(single().live).toMatchObject({ job: "j1", findingOf: [31] });
     expect(getState().view).toBe("single");
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
+    await waitFor(() => expect(fake.decisions).toEqual([{ id: 31, keep: true }]));
     const { returnToBatch } = await import("../actions/single");
     returnToBatch();
-    await waitFor(() => expect(fake.decisions).toEqual([{ id: 31, keep: true }]));
     expect(getState().view).toBe("batch");
     expect(getState().single).toBeNull();
   });
@@ -399,7 +404,7 @@ describe("真实引擎：批次", () => {
     await waitFor(() => expect(single()?.from).toBe("batch"));
     const btn = [...document.querySelectorAll<HTMLButtonElement>(".side-foot button")].find((b) => b.textContent === "确认导出");
     expect(btn).toBeTruthy();
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; }));
+    act(() => { focusHit(0); setHitState("keep"); });
     act(() => btn!.click());
     await waitFor(() => expect(fake.confirmed).toEqual(["j1"]));
     expect(fake.calls.indexOf("decide")).toBeLessThan(fake.calls.indexOf("confirm")); // the choices first

@@ -1170,24 +1170,58 @@ func (e *Engine) Publish(ctx context.Context, batch string, partial bool, output
 	return nil
 }
 
-// DecideFindings records the decisions under their own request ids and resolves the file once afterwards. All of
+// DecideFindings records the decisions as one atomic undoable action and resolves the file once afterwards. All of
 // them or none (see changeDecisions).
 func (e *Engine) DecideFindings(ctx context.Context, job string, ds []FindingDecision) error {
 	if len(ds) == 0 || len(ds) > 100000 {
 		return ErrInvalid
+	}
+	items := make([]review.ItemDecision, len(ds))
+	for i, d := range ds {
+		items[i] = review.ItemDecision{Finding: d.ID, Keep: d.Keep}
 	}
 	return e.changeDecisions(ctx, job, func(tx store.Tx, revs *review.Service, batch string) error {
 		n, err := next(tx, "decision")
 		if err != nil {
 			return err
 		}
-		for i, d := range ds {
-			if _, err = revs.DecideItem(ctx, review.ItemRequest{Request: fmt.Sprintf("d%d_%d", n, i), Batch: batch, Job: job, Finding: d.ID, Keep: d.Keep}); err != nil {
-				return err
+		_, err = revs.DecideItems(ctx, batch, job, fmt.Sprintf("d%d", n), items)
+		return err
+	})
+}
+
+var errNothingToUndo = errors.New("nothing to undo")
+
+// UndoDecision revokes the latest decision action (or withdraws the latest manual redaction) on job and
+// resolves the file once afterwards. A file whose document is going or has gone out refuses with
+// ErrDecisionsClosed. When no undoable decision remains, nothing changes and Undone is false.
+func (e *Engine) UndoDecision(ctx context.Context, job string) (UndoResult, error) {
+	var out UndoResult
+	err := e.changeDecisions(ctx, job, func(tx store.Tx, revs *review.Service, _ string) error {
+		n, err := next(tx, "undo")
+		if err != nil {
+			return err
+		}
+		got, err := revs.UndoLast(ctx, fmt.Sprintf("u%d", n), job)
+		if errors.Is(err, review.ErrNotFound) {
+			return errNothingToUndo
+		}
+		if err != nil {
+			return err
+		}
+		out = UndoResult{Undone: got.Undone, Manual: got.Manual, Remaining: got.Remaining}
+		if len(got.Findings) > 0 {
+			out.Findings = make([]FindingState, len(got.Findings))
+			for i, f := range got.Findings {
+				out.Findings[i] = FindingState{ID: f.ID, Decision: f.Decision}
 			}
 		}
 		return nil
 	})
+	if errors.Is(err, errNothingToUndo) {
+		return UndoResult{}, nil
+	}
+	return out, err
 }
 
 // utf16ToRune converts a UTF-16 offset of text into a rune offset (-1 when it
