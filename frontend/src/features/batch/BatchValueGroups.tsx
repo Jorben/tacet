@@ -21,7 +21,7 @@ interface BatchValueGroupsProps {
   maxInitial?: number;
 }
 
-type LoadMode = "live" | "demo";
+type LoadMode = "live" | "unavailable" | "demo";
 
 /** Local in-memory decision overrides for demo mode so TodoTab & ReviewPage stay in sync. */
 const demoOverrides = new Map<string, "redact" | "keep">();
@@ -63,21 +63,29 @@ function decisionMeta(decision: string): { label: string; tone: "ok" | "warn" | 
  */
 export function BatchValueGroups({ batch, compact = false, maxInitial }: BatchValueGroupsProps) {
   const categories = useAppState((s) => s.categories);
+  const isLiveBatch = !!batch.live;
   const liveBatchId = batch.live?.id || "";
   const [groups, setGroups] = useState<EngineBatchValueGroup[]>([]);
-  const [mode, setMode] = useState<LoadMode>("demo");
+  const [mode, setMode] = useState<LoadMode>(isLiveBatch ? "unavailable" : "demo");
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [demoTick, setDemoTick] = useState(0);
 
-  const demoList = useMemo(() => buildDemoGroups(batch), [batch, demoTick]);
+  const demoList = useMemo(() => (isLiveBatch ? [] : buildDemoGroups(batch)), [batch, isLiveBatch, demoTick]);
 
   const loadLive = useCallback(async () => {
+    if (!isLiveBatch) {
+      setMode("demo");
+      setLoading(false);
+      setLoadError(null);
+      return;
+    }
     const ext = extEngine();
     if (!liveBatchId || !ext?.batchGroups) {
-      setMode("demo");
+      setMode("unavailable");
+      setGroups([]);
       setLoading(false);
       setLoadError(null);
       return;
@@ -94,13 +102,13 @@ export function BatchValueGroups({ batch, compact = false, maxInitial }: BatchVa
     } finally {
       setLoading(false);
     }
-  }, [liveBatchId]);
+  }, [isLiveBatch, liveBatchId]);
 
   useEffect(() => {
     void loadLive();
   }, [loadLive]);
 
-  const items = mode === "live" ? groups : demoList;
+  const items = mode === "live" ? groups : mode === "demo" ? demoList : [];
   const limit = maxInitial ?? (compact ? 3 : 6);
   const visible = expanded ? items : items.slice(0, limit);
   const remaining = items.length - visible.length;
@@ -110,7 +118,8 @@ export function BatchValueGroups({ batch, compact = false, maxInitial }: BatchVa
     const ext = extEngine();
     const actionLabel = keep ? "全批次保留" : "全批次涂抹";
 
-    if (mode === "live" && liveBatchId && ext?.decideBatchGroup) {
+    if (isLiveBatch) {
+      if (!liveBatchId || !ext?.decideBatchGroup) return;
       setBusyKey(group.key);
       try {
         const res = (await ext.decideBatchGroup(liveBatchId, group.key, keep)) as EngineDecideBatchGroupResult | void;
@@ -149,6 +158,24 @@ export function BatchValueGroups({ batch, compact = false, maxInitial }: BatchVa
     setDemoTick((n) => n + 1);
     toast(`已对「${group.sample}」执行${actionLabel}`);
   };
+
+  if (mode === "unavailable") {
+    return (
+      <section
+        className={compact ? "bvg-section compact" : "bvg-section"}
+        aria-label="按相同敏感词批量处理"
+        data-bvg-mode="unavailable"
+      >
+        <div className="bvg-head">
+          <div className="bvg-head-title">
+            <Icon name="layers" size={14} />
+            <span>按相同敏感词批量处理</span>
+          </div>
+        </div>
+        <div className="bvg-state muted sm">当前引擎暂未提供跨文件相同敏感词汇总，请在文件列表中逐份复核。</div>
+      </section>
+    );
+  }
 
   return (
     <section

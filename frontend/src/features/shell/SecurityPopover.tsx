@@ -16,9 +16,26 @@ type LoadState =
   | { kind: "live"; info: EngineSecurityInfo }
   | { kind: "error" };
 
-function sandboxSummary(state: LoadState): { text: string; detail: string; tone: "ok" | "warn" | "neutral" } {
+function sandboxSummary(state: LoadState): { tag: string; text: string; detail: string; tone: "ok" | "warn" } {
+  if (state.kind === "error") {
+    return {
+      tag: "未确认",
+      text: "暂未能读取安全状态",
+      detail: "未能从本机引擎获取插件沙箱运行状态，请稍后重试",
+      tone: "warn",
+    };
+  }
+  if (state.kind === "loading") {
+    return {
+      tag: "读取中",
+      text: "正在读取 OS 沙箱运行状态…",
+      detail: "正在向本机引擎查询插件隔离状态",
+      tone: "warn",
+    };
+  }
   if (state.kind !== "live") {
     return {
+      tag: "运行中",
       text: "桌面端默认启用 OS 沙箱",
       detail: "插件运行于无网络只读边界，无法访问文档外路径",
       tone: "ok",
@@ -27,12 +44,14 @@ function sandboxSummary(state: LoadState): { text: string; detail: string; tone:
   const { sandboxSupported, sandboxStatus } = state.info;
   if (sandboxSupported) {
     return {
+      tag: "运行中",
       text: sandboxStatus ? `已启用 · ${sandboxStatus}` : "已启用 · 无网络只读沙箱",
       detail: "格式与模型插件进程在操作系统级隔离中运行",
       tone: "ok",
     };
   }
   return {
+    tag: "部分",
     text: sandboxStatus ? `部分隔离 · ${sandboxStatus}` : "部分隔离 · 进程级托管",
     detail: "当前系统不支持完整 OS 沙箱，已启用句柄代理与进程回收",
     tone: "warn",
@@ -101,17 +120,23 @@ export function SecurityPopover({ open, downloading, anchorRef, onClose }: Secur
   if (!open) return null;
 
   const liveInfo = state.kind === "live" ? state.info : null;
+  const isError = state.kind === "error";
+  const isLoading = state.kind === "loading";
   const outboundCount = liveInfo ? liveInfo.outboundCount : downloading ? 1 : 0;
   const recent = liveInfo?.recentConnections ?? [];
   const offline = liveInfo ? liveInfo.offlineMode && !downloading : !downloading;
-  const storageText =
-    liveInfo && (!liveInfo.workspaceEncrypted || !liveInfo.keychainProtected)
-      ? [
-          liveInfo.workspaceEncrypted ? "工作区已加密" : "工作区未加密",
-          liveInfo.keychainProtected ? "系统钥匙串托管" : "未接入系统钥匙串",
-        ].join(" · ")
-      : "工作区加密保护 · 系统钥匙串托管";
-  const storageWarn = !!liveInfo && (!liveInfo.workspaceEncrypted || !liveInfo.keychainProtected);
+  const storageText = isError
+    ? "暂未能读取安全状态"
+    : isLoading
+      ? "正在读取本地存储保护状态…"
+      : liveInfo && (!liveInfo.workspaceEncrypted || !liveInfo.keychainProtected)
+        ? [
+            liveInfo.workspaceEncrypted ? "工作区已加密" : "工作区未加密",
+            liveInfo.keychainProtected ? "系统钥匙串托管" : "未接入系统钥匙串",
+          ].join(" · ")
+        : "工作区加密保护 · 系统钥匙串托管";
+  const storageWarn = isError || isLoading || (!!liveInfo && (!liveInfo.workspaceEncrypted || !liveInfo.keychainProtected));
+  const storageTag = isError ? "未确认" : isLoading ? "读取中" : storageWarn ? "需留意" : "已保护";
   const sandbox = sandboxSummary(state);
 
   return createPortal(
@@ -130,7 +155,9 @@ export function SecurityPopover({ open, downloading, anchorRef, onClose }: Secur
           <div className="sec-title">本地安全保障</div>
           <div className="sec-promise">文档内容从不离开本机</div>
         </div>
-        <Pill tone={offline ? "ok" : "warn"}>{offline ? "离线运行" : "模型下载中"}</Pill>
+        <Pill tone={isError || !offline ? "warn" : "ok"}>
+          {isError ? "暂未读取" : isLoading ? "读取中" : offline ? "离线运行" : "模型下载中"}
+        </Pill>
       </div>
 
       <div className="sec-list">
@@ -142,10 +169,12 @@ export function SecurityPopover({ open, downloading, anchorRef, onClose }: Secur
             <div className="sec-row">
               <span className="sec-label">对外网络请求</span>
               <span className="sec-val num" data-sec="outbound">
-                {state.kind === "loading" ? "读取中…" : `${outboundCount} 次`}
+                {isLoading ? "读取中…" : isError ? "暂未读取" : `${outboundCount} 次`}
               </span>
             </div>
-            {recent.length > 0 ? (
+            {isError ? (
+              <div className="sec-sub">暂未能读取安全状态，请稍后重试</div>
+            ) : recent.length > 0 ? (
               <ul className="sec-conns" aria-label="近期网络连接记录">
                 {recent.slice(0, 4).map((ev, i) => (
                   <li key={`${ev.host}-${i}`} className="sec-conn">
@@ -171,7 +200,7 @@ export function SecurityPopover({ open, downloading, anchorRef, onClose }: Secur
           <div className="sec-body">
             <div className="sec-row">
               <span className="sec-label">本地存储保护</span>
-              <span className={storageWarn ? "sec-tag warn" : "sec-tag ok"}>{storageWarn ? "需留意" : "已保护"}</span>
+              <span className={storageWarn ? "sec-tag warn" : "sec-tag ok"}>{storageTag}</span>
             </div>
             <div className="sec-sub">{storageText}</div>
           </div>
@@ -184,7 +213,7 @@ export function SecurityPopover({ open, downloading, anchorRef, onClose }: Secur
           <div className="sec-body">
             <div className="sec-row">
               <span className="sec-label">插件隔离（OS 沙箱运行状态）</span>
-              <span className={`sec-tag ${sandbox.tone}`}>{sandbox.tone === "ok" ? "运行中" : "部分"}</span>
+              <span className={`sec-tag ${sandbox.tone}`}>{sandbox.tag}</span>
             </div>
             <div className="sec-sub">{sandbox.text}</div>
             <div className="sec-hint">{sandbox.detail}</div>

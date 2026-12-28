@@ -34,19 +34,33 @@ export function SingleDone({ single, onManifest }: { single: Single; onManifest:
     if (copying) return;
     setCopying(true);
     try {
-      let text = "";
       const ext = extEngine();
+      let text = "";
+      let truncated = false;
       if (single.live?.job && ext?.outputPreview) {
         const res = normalizeOutputPreview(await ext.outputPreview(single.live.job));
         text = res.text ?? "";
+        truncated = !!res.truncated;
+        if (!text) {
+          toast("未能读取已验证的导出文本，请打开所在位置查看");
+          return;
+        }
+      } else {
+        text = renderDemoRedactedText(single, categories);
+        truncated = !!single.live?.truncated;
       }
-      if (!text) text = renderDemoRedactedText(single, categories);
       if (!text) {
         toast("未能读取导出文本内容");
         return;
       }
       const ok = await copyToClipboard(text);
-      toast(ok ? "已复制脱敏文本" : "复制失败，请手动在预览中复制");
+      if (!ok) {
+        toast("复制失败，请手动在预览中复制");
+      } else if (truncated) {
+        toast("已复制脱敏文本（仅前段，全文请查看导出文件）");
+      } else {
+        toast("已复制脱敏文本");
+      }
     } catch (err) {
       toast(errorText(err));
     } finally {

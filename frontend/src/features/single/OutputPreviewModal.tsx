@@ -63,31 +63,21 @@ export function OutputPreviewModal({ open, single, onClose }: OutputPreviewModal
               digest: p.digest || single.live?.digest,
               source: "live",
             });
-          } else if (fallbackText) {
-            setState({
-              kind: "ready",
-              text: fallbackText,
-              truncated: !!single.live?.truncated,
-              digest: p.digest || single.live?.digest,
-              source: "demo",
-            });
           } else {
-            setState({ kind: "summary", digest: p.digest || single.live?.digest });
+            setState({
+              kind: "summary",
+              digest: p.digest || single.live?.digest,
+              reason: "当前导出文件暂无文本预览，请在文件管理器中打开查看已验证成品。",
+            });
           }
         })
         .catch(() => {
           if (!alive) return;
-          if (fallbackText) {
-            setState({
-              kind: "ready",
-              text: fallbackText,
-              truncated: !!single.live?.truncated,
-              digest: single.live?.digest,
-              source: "demo",
-            });
-          } else {
-            setState({ kind: "summary", digest: single.live?.digest, reason: "该格式为二进制成品，请在文件管理器中打开查看完整版式。" });
-          }
+          setState({
+            kind: "summary",
+            digest: single.live?.digest,
+            reason: "未能读取已验证的导出成品，请在文件管理器中打开查看。",
+          });
         });
     } else if (fallbackText) {
       setState({
@@ -123,7 +113,9 @@ export function OutputPreviewModal({ open, single, onClose }: OutputPreviewModal
   const copyText = async () => {
     if (state.kind !== "ready" || !state.text) return;
     const ok = await copyToClipboard(state.text);
-    toast(ok ? "已复制脱敏文本" : "复制失败，请手动选中复制");
+    if (!ok) toast("复制失败，请手动选中复制");
+    else if (state.truncated) toast("已复制脱敏文本（仅前段，全文请查看导出文件）");
+    else toast("已复制脱敏文本");
   };
 
   const digest = state.kind === "ready" || state.kind === "summary" ? state.digest : single.live?.digest;

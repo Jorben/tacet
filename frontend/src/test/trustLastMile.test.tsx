@@ -107,6 +107,29 @@ describe("本地安全保障弹层（TitleBar + SecurityPopover）", () => {
     key("Escape");
     expect($("#securityPopover")).toBeNull();
   });
+
+  it("真实引擎 securityInfo() 失败时如实提示暂未能读取安全状态，不伪造绿色运行中/0 次", async () => {
+    const securityInfo = vi.fn(async () => {
+      throw new Error("INTERNAL_ERROR");
+    });
+    installExtendedEngine({ securityInfo });
+    go("home");
+
+    click("#networkState");
+    await waitFor(() => expect(securityInfo).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect($("#securityPopover")!.textContent).toContain("暂未能读取安全状态"));
+
+    const text = $("#securityPopover")!.textContent!;
+    expect(text).toContain("暂未读取");
+    expect(text).toContain("未确认");
+    expect(text).not.toContain("0 次");
+    expect(text).not.toContain("已保护");
+    expect(text).not.toContain("运行中");
+    expect(text).not.toContain("离线运行");
+
+    key("Escape");
+    expect($("#securityPopover")).toBeNull();
+  });
 });
 
 describe("首页 ⌘V 粘贴文本快速脱敏（HomePage + QuickTextModal）", () => {
@@ -273,7 +296,7 @@ describe("单份完成页与批次结果页最后一公里（SingleDone + Result
     press("复制脱敏文本");
     await waitFor(() => expect(outputPreview).toHaveBeenCalledWith("j1"));
     await waitFor(() => expect(copied).toContain("验证后成品：电话 [手机号]，邮箱 [邮箱]"));
-    expect($(".toast")!.textContent).toContain("已复制脱敏文本");
+    expect($(".toast")!.textContent).toContain("已复制脱敏文本（仅前段，全文请查看导出文件）");
 
     press("预览最终成品");
     await waitFor(() => expect($("[data-op=text]")!.textContent).toBe("验证后成品：电话 [手机号]，邮箱 [邮箱]"));
@@ -282,6 +305,37 @@ describe("单份完成页与批次结果页最后一公里（SingleDone + Result
 
     press("关闭", "[data-modal=output-preview]");
     expect($("[data-modal=output-preview]")).toBeNull();
+  });
+
+  it("真实引擎 outputPreview(job) 返回空文本时，不回退复制未验证的本地重构内容", async () => {
+    const outputPreview = vi.fn(async () => ({ text: "", format: "txt", truncated: false }));
+    installExtendedEngine({ outputPreview });
+    go("s2");
+    act(() => {
+      store.update((d) => {
+        d.single!.phase = "done";
+        d.single!.name = "记录.txt";
+        d.single!.ext = "txt";
+        d.single!.live = {
+          batch: "b1",
+          job: "j-empty",
+          findingOf: [],
+          seqOf: [],
+          truncated: false,
+          output: "记录_已脱敏.txt",
+        };
+      });
+    });
+
+    press("复制脱敏文本");
+    await waitFor(() => expect(outputPreview).toHaveBeenCalledWith("j-empty"));
+    await waitFor(() => expect($(".toast")!.textContent).toContain("未能读取已验证的导出文本"));
+    expect(copied).toHaveLength(0);
+
+    press("预览最终成品");
+    await waitFor(() => expect($("[data-modal=output-preview]")!.textContent).toContain("暂无文本预览"));
+    expect($("[data-op=text]")).toBeNull();
+    key("Escape");
   });
 
   it("非文本格式（PDF）在完成页不显示直接复制文本按钮，提供预览最终成品入口", () => {
@@ -389,5 +443,22 @@ describe("批次按相同敏感词批量处理（TodoTab + ReviewPage + BatchVal
     await waitFor(() => expect($(".toast")!.textContent).toContain("STORE_FAILED"));
     expect(phoneRow.textContent).toContain("全批次涂抹");
     expect(phoneRow.textContent).not.toContain("已对「13812345678」执行全批次保留");
+  });
+
+  it("真实批次在引擎未提供 batchGroups 时，绝不泄露演示分组（如星河科技有限公司）", () => {
+    installExtendedEngine({});
+    go("b2");
+    act(() => {
+      store.update((d) => {
+        d.batch!.live = { id: "b-live-no-api", jobs: ["j1"], outputDir: "/tmp/out" };
+      });
+    });
+
+    const sec = $(".bvg-section")!;
+    expect(sec.getAttribute("data-bvg-mode")).toBe("unavailable");
+    expect(sec.textContent).toContain("暂未提供跨文件相同敏感词汇总");
+    expect(sec.textContent).not.toContain("星河科技有限公司");
+    expect(sec.textContent).not.toContain("13812345678");
+    expect($$(".bvg-row", sec)).toHaveLength(0);
   });
 });
