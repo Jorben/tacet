@@ -6,7 +6,7 @@ import { discardSavedTask, makeRoom, openHistoryEntry, openHistoryResult, resume
 import { startReview } from "../actions/review";
 import { confirmLiveBatchFile, restoreUnfinished, retryLive, startLive, stopLiveBatch, takePaths, withdrawLiveManual } from "../actions/live";
 import { cleanWorkspace } from "../actions/settings";
-import { exportSingle, focusHit, returnToBatch, reviewBatchFileExceptions, setHitState } from "../actions/single";
+import { exportSingle, focusHit, returnToBatch, reviewBatchFileExceptions, setHitState, undoSingle } from "../actions/single";
 import { requestQuit, saveAndQuit, stopAndQuit } from "../actions/window";
 import { createSingle } from "../domain/single";
 import type { Batch, Single } from "../domain/types";
@@ -68,7 +68,8 @@ async function runningBatch(...states: [string, object?][]) {
 describe("单文件：新任务来了就让路，有活的继续做", () => {
   it("待确认时拖入另一份：不弹窗，直接开始新任务；旧任务和它的选择进入“最近”", async () => {
     await reviewing();
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
+    await waitFor(() => expect(fake.decisions).toEqual([{ id: 11, keep: true }])); // immediately stored by the kernel
     fake.calls = [];
     takePaths(["/d/b.txt"]);
     await waitFor(() => expect(single().name).toBe("b.txt"));
@@ -80,7 +81,6 @@ describe("单文件：新任务来了就让路，有活的继续做", () => {
     expect(h).toMatchObject({ k: "file", name: "a.txt", st: "warn", stl: "待确认", park: true });
     expect((h.saved as Single).hits[0]!.state).toBe("keep");
     expect(h.undo).toHaveLength(1);
-    await waitFor(() => expect(fake.decisions).toEqual([{ id: 11, keep: true }])); // kept by the kernel: “最近” survives a restart
   });
 
   it("还在处理时拖入另一份：直接开始，它在“最近”继续处理", async () => {
@@ -132,7 +132,8 @@ describe("单文件：新任务来了就让路，有活的继续做", () => {
 
   it("重新打开：本地选择还在，从引擎读最新状态，可以导出到它自己的批次", async () => {
     await reviewing();
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
+    await waitFor(() => expect(fake.decisions).toEqual([{ id: 11, keep: true }]));
     takePaths(["/d/b.txt"]);
     await waitFor(() => expect(single().name).toBe("b.txt"));
     await waitFor(() => expect(fake.begunCount()).toBe(2));
@@ -150,7 +151,7 @@ describe("单文件：新任务来了就让路，有活的继续做", () => {
     exportSingle();
     await waitFor(() => expect(fake.calls).toContain("publish"));
     expect(fake.publishedBatch).toBe("b0001");
-    expect(fake.decisions).toEqual([{ id: 11, keep: true }]);
+    expect(fake.decisionsHeld("j1")).toEqual({ 11: true });
   });
 
   it("重新打开 PDF：之前渲染的页面令牌不再使用，页面重新向引擎要", async () => {
@@ -212,7 +213,7 @@ describe("单文件：新任务来了就让路，有活的继续做", () => {
     expect(entryOf("b0001")).toBeTruthy();
   });
 
-  it("批次的文件正打开时拖入单文件：先把选择交给引擎再关掉，背后的单文件任务进入“最近”", async () => {
+  it("批次的文件正打开时拖入单文件：选择已交给引擎，关掉文件后背后的单文件任务进入“最近”", async () => {
     await reviewing();
     const behind = single().runId;
     await runningBatchBeside();
@@ -220,7 +221,7 @@ describe("单文件：新任务来了就让路，有活的继续做", () => {
     openBatchFile(0);
     await waitFor(() => expect(single()?.from).toBe("batch"));
     expect(getState().behind?.single.runId).toBe(behind);
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
     takePaths(["/d/c.txt"]);
     await waitFor(() => expect(single().name).toBe("c.txt"));
     expect(getState().behind).toBeNull();
@@ -330,13 +331,13 @@ describe("批次：新批次来了就让路，有活的继续做", () => {
     expect(entryOf("b0002")).toMatchObject({ st: "keep", park: true });
   });
 
-  it("批次的文件正打开时拖入新批次：先把选择交给引擎再关掉，屏幕上是新批次", async () => {
+  it("批次的文件正打开时拖入新批次：选择已交给引擎，关掉后屏幕上是新批次", async () => {
     await runningBatch(["awaiting_review", { pending: 1 }], ["completed"]);
     await waitFor(() => expect(batch().phase).toBe("result"));
     fake.units = [unit(1, "x", [{ id: 31, start: 0, end: 1 }])];
     openBatchFile(0);
     await waitFor(() => expect(single()?.from).toBe("batch"));
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
     takePaths(["/d/c.txt", "/d/d.txt"]);
     await waitFor(() => expect(batch().live!.id).toBe("b0002"));
     expect(getState().single).toBeNull();
@@ -621,7 +622,7 @@ describe("从“最近”回到停放的批次", () => {
     await waitFor(() => expect(single()?.from).toBe("batch"));
     expect(batch().phase).toBe("result");
     expect(batch().rv).toBeUndefined();
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    act(() => { focusHit(0); setHitState("keep"); });
     act(() => returnToBatch());
     await waitFor(() => expect(fake.decisions).toEqual([{ id: 31, keep: true }]));
     expect(fake.decisionLog[0]!.job).toBe("j1");
@@ -778,19 +779,20 @@ describe("单文件的选择要撑过重启", () => {
     act(() => resetStore());
     fake.unfinishedList = [{ id: "b0001", kind: "quick", phase: "running", total: 1, counts: {}, delivered: 0, exit_code: 2, started: true, parked: true, files: [fake.row(0, "paused", { format: "txt" })] }, newerQuick()];
     await restoreUnfinished();
+    fake.kept.set("b0001", [fake.row(0, "awaiting_review", { format: "txt" })]);
     fake.rows = [fake.row(0, "awaiting_review", { format: "txt" })];
     act(() => resumeSavedBatch(entryOf("b0001")!.id));
     await waitFor(() => expect(single()?.phase).toBe("review"));
   };
-  const keepIt = () => act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+  const keepIt = () => act(() => { focusHit(0); setHitState("keep"); });
 
   it("收起 → 重启 → 决定仍在", async () => {
     await reviewing();
     keepIt();
-    takePaths(["/d/b.txt"]);
-    await waitFor(() => expect(single().name).toBe("b.txt"));
     await waitFor(() => expect(fake.decisionLog).toHaveLength(1));
     expect(fake.decisionLog[0]).toEqual({ job: "j1", ds: [{ id: 11, keep: true }] });
+    takePaths(["/d/b.txt"]);
+    await waitFor(() => expect(single().name).toBe("b.txt"));
     await restart();
     expect(single().hits[0]!.state).toBe("keep");
   });
@@ -803,9 +805,10 @@ describe("单文件的选择要撑过重启", () => {
     expect(fake.decisionLog).toEqual([]);
   });
 
-  it("撤销了已交给内核的选择，再收起：内核也要改回来", async () => {
+  it("撤销了已交给内核的选择，再收起：内核也同步撤销", async () => {
     await reviewing();
     keepIt();
+    await waitFor(() => expect(fake.kernelDecisions.get(11)).toBe(true));
     takePaths(["/d/b.txt"]);
     await waitFor(() => expect(single().name).toBe("b.txt"));
     await waitFor(() => expect(fake.begunCount()).toBe(2));
@@ -813,19 +816,22 @@ describe("单文件的选择要撑过重启", () => {
     await waitFor(() => expect(single().phase).toBe("review"));
     act(() => resumeSavedBatch(entryOf("b0001")!.id));
     await waitFor(() => expect(single().name).toBe("a.txt"));
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "redact"; d.undo = []; }));
+    act(() => undoSingle());
+    await waitFor(() => expect(fake.calls).toContain("undo:j1"));
+    await waitFor(() => expect(single().hits[0]!.state).toBe("redact"));
+    expect(fake.kernelDecisions.has(11)).toBe(false);
     takePaths(["/d/c.txt"]);
     await waitFor(() => expect(single().name).toBe("c.txt"));
-    await waitFor(() => expect(fake.decisionLog.at(-1)).toEqual({ job: "j1", ds: [{ id: 11, keep: false }] }));
+    expect(fake.decisionsHeld("j1")).toEqual({});
   });
 
-  it("“保存并退出”：决定先到内核，再退出", async () => {
+  it("“保存并退出”：在途决定先到内核，再退出", async () => {
     await reviewing();
+    let release = () => {};
+    fake.decideGate = new Promise((r) => { release = r; });
     keepIt();
     let quit = 0;
     setService({ ...mockService, engine: fake, host: "darwin", quitApp: async () => { quit++; } } as never);
-    let release = () => {};
-    fake.decideGate = new Promise((r) => { release = r; });
     act(() => saveAndQuit());
     await new Promise((r) => setTimeout(r, 10));
     expect(quit).toBe(0);
@@ -836,23 +842,25 @@ describe("单文件的选择要撑过重启", () => {
 
   it("“保存并退出”时内核拒绝：不退出，并说明", async () => {
     await reviewing();
+    fake.decideFails = new Error("NOT_FOUND");
     keepIt();
+    await waitFor(() => expect(toastText()).toContain("未能保存"));
     let quit = 0;
     setService({ ...mockService, engine: fake, host: "darwin", quitApp: async () => { quit++; } } as never);
-    fake.decideFails = new Error("NOT_FOUND");
+    act(() => dismissToast());
     act(() => saveAndQuit());
     await waitFor(() => expect(toastText()).toContain("未能保存"));
     expect(quit).toBe(0);
   });
 
-  it("“保存并退出”时批次文件开着：它和背后单文件的选择都交给内核", async () => {
+  it("“保存并退出”时批次文件开着：它和背后单文件的选择都已交给内核", async () => {
     await reviewing();
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    keepIt();
     await runningBatchBeside();
     fake.units = [unit(1, "x", [{ id: 31, start: 0, end: 1 }])];
     openBatchFile(0);
     await waitFor(() => expect(single()?.from).toBe("batch"));
-    act(() => store.update((d) => { d.single!.hits[0]!.state = "keep"; d.undo = [{} as never]; }));
+    keepIt();
     let quit = 0;
     setService({ ...mockService, engine: fake, host: "darwin", quitApp: async () => { quit++; } } as never);
     act(() => saveAndQuit());
@@ -988,8 +996,7 @@ describe("决定写给内核的时序", () => {
     expect(single().focus).toBe(2); // it takes the person to what still waits, past what does not
     choose(2, "keep");
     act(() => returnToBatch());
-    await waitFor(() => expect(fake.decisionLog.length).toBeGreaterThan(0));
-    expect(fake.decisionLog.at(-1)!.ds).toEqual([{ id: 31, keep: true }, { id: 32, keep: false }, { id: 33, keep: true }]);
+    await waitFor(() => expect(fake.decisionsHeld("j1")).toEqual({ 31: true, 33: true }));
     expect(fake.decisionLog.flatMap((x) => x.ds).filter((d) => d.id === 31 && !d.keep)).toEqual([]);
   });
 
@@ -1040,15 +1047,15 @@ describe("决定写给内核的时序", () => {
 
   it("等写入时批次已离开屏幕：文件不再打开，也不报错", async () => {
     await inBatchFile();
-    choose(0, "keep");
     const open = gate();
+    choose(0, "keep");
     act(() => returnToBatch());
     openBatchFile(0);
     act(() => store.update((d) => { d.batch = null; d.view = "home"; }));
     open();
     await settle();
     expect(getState().single).toBeNull();
-    expect(toastText()).toBe("已保存修改"); // nothing else to report
+    expect(toastText()).not.toContain("未能保存");
   });
 
   it("严格方式确认时写入还在路上：批量导出同样等它", async () => {
@@ -1287,9 +1294,15 @@ describe("“保存并退出”与暂停标记", () => {
   };
 
   it("内核拒绝决定：窗口不关，批次也不显示成已暂停", async () => {
-    await onBatchFile();
+    await runningBatch(["awaiting_review", { pending: 1 }], ["ready_to_publish"]);
+    fake.units = [unit(1, "x", [{ id: 31, start: 0, end: 1 }])];
+    openBatchFile(0);
+    await waitFor(() => expect(single()?.from).toBe("batch"));
     fake.decideFails = new Error("NOT_FOUND");
+    act(() => { focusHit(0); setHitState("keep"); });
+    await waitFor(() => expect(toastText()).toContain("未能保存"));
     const quit = quitting();
+    act(() => dismissToast());
     act(() => saveAndQuit());
     await waitFor(() => expect(toastText()).toContain("未能保存"));
     expect(quit.n).toBe(0);

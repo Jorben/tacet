@@ -137,6 +137,8 @@ const pageOf = (part: string): number => {
 export interface LiveDocument extends DocContent {
   findingOf: number[];
   seqOf: number[][];
+  /** Findings loaded without an explicit kernel decision yet. */
+  undecided: number[];
 }
 
 /**
@@ -151,6 +153,7 @@ export function buildLiveDocument(units: EngineUnit[], ext: string, previous?: {
   const seqOf: number[][] = [];
   const hits: Hit[] = [];
   const findingOf: number[] = [];
+  const undecided: number[] = [];
   let para = 0;
   const texts = new Map<string, string>(); // part#ordinal -> text, to name a section by its heading
   for (const u of units) {
@@ -168,6 +171,7 @@ export function buildLiveDocument(units: EngineUnit[], ext: string, previous?: {
       const prev = old.get(f.id);
       hits.push(hitOf(f, u.text.slice(f.start, f.end), at, hits.length, prev));
       findingOf.push(f.id);
+      if (!f.decision) undecided.push(f.id);
       segs.push({ h: hits.length - 1 });
       last = f.end;
     }
@@ -176,7 +180,7 @@ export function buildLiveDocument(units: EngineUnit[], ext: string, previous?: {
     seqOf[page]!.push(u.seq);
   }
   if (!pages.length) { pages.push([]); seqOf.push([]); }
-  return { pages, hits, imgs: [], findingOf, seqOf };
+  return { pages, hits, imgs: [], findingOf, seqOf, undecided };
 }
 
 const AREA: [RegExp, string][] = [[/header\d*\.xml$/, "页眉"], [/footer\d*\.xml$/, "页脚"], [/footnotes\.xml$/, "脚注"], [/endnotes\.xml$/, "尾注"]];

@@ -1,5 +1,6 @@
 import { STANDARD_CATEGORIES } from "../domain/categories";
-import type { EngineCategory, EngineModelRuntime, EnginePlugin, EngineSettings, ConfigItem, ConfigVersion, EngineBatch, EngineFile, EngineFinding, EnginePagePreview, EnginePresetTest, EngineService, EngineUnit } from "../services/types";
+import { MockDecisionLedger } from "../services/mock";
+import type { EngineCategory, EngineModelRuntime, EnginePlugin, EngineSettings, ConfigItem, ConfigVersion, EngineBatch, EngineFile, EngineFinding, EnginePagePreview, EnginePresetTest, EngineService, EngineUndoResult, EngineUnit } from "../services/types";
 
 export const cleanBatchStub = true;
 
@@ -23,7 +24,10 @@ export class FakeEngine implements EngineService {
   kernelDecisions = new Map<number, boolean>();
   /** What the kernel holds on each file, until the file is cleaned. */
   private heldDecisions = new Map<string, Map<number, boolean>>();
+  private ledger = new MockDecisionLedger();
   decisionsHeld(job: string) { return Object.fromEntries(this.heldDecisions.get(job) ?? []); }
+  undoFails: Error | null = null;
+  undoGate: Promise<void> | null = null;
   decideFails: Error | null = null;
   /** The writes of one file are refused for this reason; the others are not. */
   decideFailsOf = new Map<string, Error>();
@@ -192,7 +196,7 @@ export class FakeEngine implements EngineService {
     this.calls.push("clean");
     if (!b) return;
     if (this.rowsOf(b).some((r) => r.state === "cancelling")) throw new Error("ACTION_NOT_ALLOWED: batch has unfinished files");
-    this.rowsOf(b).forEach((r) => this.heldDecisions.delete(r.id));
+    this.rowsOf(b).forEach((r) => { this.heldDecisions.delete(r.id); this.ledger.clear(r.id); });
     this.cleaned.push(b);
   }
   cancelledFiles: string[] = [];
@@ -215,6 +219,7 @@ export class FakeEngine implements EngineService {
     const row = this.rowsOf(this.batchOfFile(job)).find((r) => r.id === job)!;
     if (!ENDED.includes(row.state)) throw new Error("ACTION_NOT_ALLOWED: file has not ended");
     this.heldDecisions.delete(job);
+    this.ledger.clear(job);
     this.cleanedFiles.push(job);
   }
   retried: [string, string[]][] = [];
@@ -356,6 +361,13 @@ export class FakeEngine implements EngineService {
     if (this.testFails) throw this.testFails;
     return this.testResult;
   }
+  private isClosedRow(job: string): boolean {
+    const all = [this.rows, ...this.kept.values()];
+    return all.some((rows) => rows.some((r) => r.id === job && ["publishing", "completed", "partial"].includes(r.state)));
+  }
+  async decideFinding(job: string, finding: number, keep: boolean) {
+    return this.decide(job, [{ id: finding, keep }]);
+  }
   async decide(job: string, ds: { id: number; keep: boolean }[]) {
     this.calls.push("decide");
     if (this.decideGate) await this.decideGate;
@@ -365,15 +377,39 @@ export class FakeEngine implements EngineService {
     const refused = this.decideFailsOf.get(job);
     if (refused) throw refused;
     // as the kernel: a file whose document has gone out or is going out cannot follow a new choice
-    if (this.rows.some((r) => r.id === job && ["publishing", "completed", "partial"].includes(r.state))) throw new Error("DECISIONS_CLOSED");
+    if (this.isClosedRow(job)) throw new Error("DECISIONS_CLOSED");
     this.decisions = ds;
     this.decisionLog.push({ job, ds });
+    this.ledger.setClosed(job, false);
+    this.ledger.record(job, ds);
     ds.forEach((d) => this.kernelDecisions.set(d.id, d.keep));
     const held = this.heldDecisions.get(job) ?? new Map<number, boolean>();
     ds.forEach((d) => held.set(d.id, d.keep));
     this.heldDecisions.set(job, held);
     // the kernel redoes the file from resolution as soon as a decision is stored
     this.rows = this.rows.map((r) => (r.id === job && (r.state === "awaiting_review" || r.state === "ready_to_publish") ? { ...r, state: "resolving", pending: 0 } : r));
+  }
+  async undoDecision(job: string): Promise<EngineUndoResult> {
+    this.calls.push("undo:" + job);
+    if (this.undoGate) await this.undoGate;
+    if (this.undoFails) throw this.undoFails;
+    const refused = this.decideFailsOf.get(job);
+    if (refused) throw refused;
+    if (this.isClosedRow(job)) throw new Error("DECISIONS_CLOSED");
+    this.ledger.setClosed(job, false);
+    const res = this.ledger.undo(job);
+    if (res.undone) {
+      if (res.manual && this.afterWithdraw) this.units = this.afterWithdraw;
+      const eff = this.ledger.effectiveOf(job);
+      this.heldDecisions.set(job, eff);
+      (res.findings ?? []).forEach((f) => {
+        if (f.decision === "keep") this.kernelDecisions.set(f.id, true);
+        else if (f.decision === "redact") this.kernelDecisions.set(f.id, false);
+        else this.kernelDecisions.delete(f.id);
+      });
+      this.rows = this.rows.map((r) => (r.id === job && (r.state === "awaiting_review" || r.state === "ready_to_publish") ? { ...r, state: "resolving", pending: 0 } : r));
+    }
+    return res;
   }
   skipped: string[] = [];
   skipFails: Error | null = null;
@@ -392,15 +428,19 @@ export class FakeEngine implements EngineService {
   withdrawn: number[] = [];
   withdrawFails: Error | null = null;
   afterWithdraw: EngineUnit[] | null = null;
-  async withdrawManual(_job: string, finding: number) {
+  async withdrawManual(job: string, finding: number) {
     this.calls.push("withdraw:" + finding);
     if (this.withdrawFails) throw this.withdrawFails;
+    if (this.isClosedRow(job)) throw new Error("DECISIONS_CLOSED");
     this.withdrawn.push(finding);
+    this.ledger.withdrawManual(job, finding);
     if (this.afterWithdraw) this.units = this.afterWithdraw;
   }
   async addManual(job: string, seq: number, start: number, end: number, category: string) {
     this.calls.push("manual");
+    if (this.isClosedRow(job)) throw new Error("DECISIONS_CLOSED");
     this.manual = { job, seq, start, end, category };
+    this.ledger.recordManual(job, 12);
     if (this.afterManual) this.units = this.afterManual;
     return 12;
   }

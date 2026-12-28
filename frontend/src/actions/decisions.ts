@@ -1,32 +1,32 @@
-// Writing review decisions to the kernel. Every write goes through here, because the order matters and the calls
-// do not keep it by themselves: a write can take longer than the next call. Writes of one file land in the order
-// they were made, and whatever reads a file or acts on what it holds can wait for them first. A write that failed
-// is kept until a later one of that file lands: until then the kernel holds older choices than the person made.
-// A write refused because the file's document has gone out is another matter: nothing can make it land while that
-// holds, so it stands in nobody's way. It is kept to tell the person why, and because that can stop holding: when a
-// publish gives up on the file (`reopenDecisions`), it is a failed write like any other, and goes on from the choices it has.
+// Immediate granular decision command stream to the kernel, serialized per file.
+// Every user choice or undo goes straight through here instead of being hoarded in the UI until leave/quit.
+// A failed write keeps its merged per-finding delta until a later write succeeds, is resent, or the file is dropped.
+// Refusals with DECISIONS_CLOSED are kept separately so they never block unrelated actions, yet reopen automatically
+// if a failed publish returns the file to a writable state.
 import { getService } from "../services";
+import type { EngineUndoResult } from "../services/types";
 
 export type Decisions = { id: number; keep: boolean }[];
 
-/** The choices of a file that the kernel refused, and why. Each write sends all of them, so one per file is enough. */
+/** Choices of one file that the kernel refused, merged per finding so a retry lands all of them. */
 export interface UnsavedDecisions { job: string; ds: Decisions; failure: unknown }
 
-/** The kernel will not take these whatever is tried: the document went out from the choices it has. */
-const tooLate = (u: UnsavedDecisions): boolean => String((u.failure as { message?: string })?.message ?? u.failure).includes("DECISIONS_CLOSED");
+/** True when the kernel refused because the file's document is going or has gone out. */
+export const isTooLateError = (err: unknown): boolean =>
+  String((err as { message?: string })?.message ?? err).includes("DECISIONS_CLOSED");
+
+const tooLate = (u: UnsavedDecisions): boolean => isTooLateError(u.failure);
 
 /** What a refusal as too late becomes when the file came back: `errorText` has the sentence. */
 const REOPENED = "DECISIONS_REOPENED";
 
-/** The last write of each file still on its way. */
+/** Per-file serialized tail of in-flight writes and undos. */
 const pending = new Map<string, Promise<void>>();
 const unsaved = new Map<string, UnsavedDecisions>();
 
-/** What the kernel refused and could still take: this is what holds a person back, not one that came too late. */
+/** Refused writes that can still land: what blocks export/retry/quit and scopes “停止并清理”. */
 const landable = (): UnsavedDecisions[] => [...unsaved.values()].filter((u) => !tooLate(u));
 
-/** The files of `landable`, for a screen that says what a failure costs: it has to follow them while it is open. One
- *  refused as too late costs nothing, so it must not narrow “停止并清理” to itself and stop a file going out. */
 let refused: readonly string[] = [];
 const refusedListeners = new Set<() => void>();
 function refusedChanged(): void {
@@ -39,27 +39,87 @@ export function onRefusedChange(listener: () => void): () => void {
   return () => refusedListeners.delete(listener);
 }
 
-/** Queues a write behind the ones of this file. It is registered at once, so a read that follows can wait for it. */
-export function sendDecisions(job: string, ds: Decisions): Promise<void> {
-  const before = pending.get(job) ?? Promise.resolve();
-  const e = getService().engine;
-  if (!e || !ds.length) return before;
-  const write = before.then(() => e.decide(job, ds));
-  const last: Promise<void> = write.then(
-    () => { if (unsaved.delete(job)) refusedChanged(); },
-    (failure: unknown) => { unsaved.set(job, { job, ds, failure }); refusedChanged(); },
-  ).then(() => { if (pending.get(job) === last) pending.delete(job); });
-  pending.set(job, last);
-  return write;
+function mergeDeltas(prev: Decisions | undefined, next: Decisions): Decisions {
+  if (!prev?.length) return next;
+  const merged = new Map<number, boolean>();
+  prev.forEach((d) => merged.set(d.id, d.keep));
+  next.forEach((d) => merged.set(d.id, d.keep));
+  return [...merged.entries()].map(([id, keep]) => ({ id, keep }));
 }
 
-/** Some write has not been answered: nobody knows yet whether the kernel holds the person's choice. */
+function dispatchWrite(job: string, ds: Decisions): Promise<void> {
+  const e = getService().engine!;
+  return ds.length === 1 ? e.decideFinding(job, ds[0]!.id, ds[0]!.keep) : e.decide(job, ds);
+}
+
+function enqueue<T>(job: string, task: () => Promise<T>): Promise<T> {
+  const before = pending.get(job) ?? Promise.resolve();
+  const run = before.then(task);
+  const tail: Promise<void> = run.then(() => {}, () => {}).then(() => {
+    if (pending.get(job) === tail) pending.delete(job);
+  });
+  pending.set(job, tail);
+  return run;
+}
+
+/** Queues an immediate granular write behind any in-flight command on this file. */
+export function sendDecisions(job: string, ds: Decisions): Promise<void> {
+  if (!getService().engine || !ds.length) return pending.get(job) ?? Promise.resolve();
+  return enqueue(job, async () => {
+    const prev = unsaved.get(job);
+    const payload = prev && !tooLate(prev) ? mergeDeltas(prev.ds, ds) : ds;
+    try {
+      await dispatchWrite(job, payload);
+      if (unsaved.delete(job)) refusedChanged();
+    } catch (failure) {
+      unsaved.set(job, { job, ds: payload, failure });
+      refusedChanged();
+      throw failure;
+    }
+  });
+}
+
+/** Queues a single-finding decision write. */
+export const sendDecision = (job: string, id: number, keep: boolean): Promise<void> =>
+  sendDecisions(job, [{ id, keep }]);
+
+/** Queues a kernel-backed undo behind any in-flight write on this file. */
+export function sendUndo(job: string): Promise<EngineUndoResult> {
+  const e = getService().engine;
+  if (!e) return Promise.resolve({ undone: false, remaining: 0 });
+  return enqueue(job, async () => {
+    const prev = unsaved.get(job);
+    if (prev && !tooLate(prev)) {
+      try {
+        await dispatchWrite(job, prev.ds);
+        unsaved.delete(job);
+        refusedChanged();
+      } catch (failure) {
+        unsaved.set(job, { job, ds: prev.ds, failure });
+        refusedChanged();
+        throw failure;
+      }
+    }
+    return e.undoDecision(job);
+  });
+}
+
+/** Some command has not been answered yet. */
 export const decisionsOnTheirWay = (): boolean => pending.size > 0;
 
-/** Waits for the writes of one file. */
-export const decisionsSettled = (job: string): Promise<void> => pending.get(job) ?? Promise.resolve();
+/** Waits until no command on this file is in flight (including ones queued during the wait). */
+export async function decisionsSettled(job: string): Promise<void> {
+  while (pending.has(job)) await pending.get(job);
+}
 
-/** The choices of a file that have not reached the kernel, as of now: wait for its writes first. */
+/** Waits for in-flight commands on this file and retries any landable failure before exporting or confirming it. */
+export async function settleJobDecisions(job: string): Promise<void> {
+  await decisionsSettled(job);
+  const u = unsaved.get(job);
+  if (u && !tooLate(u)) await sendDecisions(job, u.ds);
+}
+
+/** Unsaved landable choices of one file, if any. */
 export const unsavedDecisions = (job: string): Decisions | undefined => {
   const u = unsaved.get(job);
   return u && !tooLate(u) ? u.ds : undefined;
@@ -68,11 +128,10 @@ export const unsavedDecisions = (job: string): Decisions | undefined => {
 /** The kernel's last refusal of a file, of whatever kind. */
 export const refusalOf = (job: string): unknown => unsaved.get(job)?.failure;
 
-/** The files whose last write was refused as too late. */
+/** Files whose last write was refused as too late. */
 export const tooLateJobs = (): string[] => [...unsaved.values()].filter(tooLate).map((u) => u.job);
 
-/** The file stands where choices are taken again. What came too late for the publish that failed is what the person
- *  chose, so the next one must not go out without it. */
+/** A publish gave up on this file: choices refused as too late are retryable again so the next export follows them. */
 export function reopenDecisions(job: string): void {
   const u = unsaved.get(job);
   if (!u || !tooLate(u)) return;
@@ -80,29 +139,36 @@ export function reopenDecisions(job: string): void {
   refusedChanged();
 }
 
-/** Waits until no write is on its way, those made during the wait too: a person can go on choosing meanwhile. What
- *  has not reached the kernel by then and still can, including earlier failures. */
+/** Waits until no command is in flight anywhere, returning all landable refused writes. */
 export async function allDecisionsSettled(): Promise<UnsavedDecisions[]> {
   while (pending.size) await Promise.all(pending.values());
   return landable();
 }
 
-/** Sends again what the kernel refused; `allDecisionsSettled` tells how that went. What was refused is older than any
- *  write of its file made since, so call this with none on its way, or it lands over the newer one. */
+/** Resends refused choices for these files; skips any file with a newer command already in flight. */
 export function resendDecisions(jobs: string[]): void {
   for (const job of jobs) {
+    if (pending.has(job)) continue;
     const u = unsaved.get(job);
-    if (u) void sendDecisions(job, u.ds).catch(() => {});
+    if (u && !tooLate(u)) void sendDecisions(job, u.ds).catch(() => {});
   }
 }
 
-/** The file will not be exported, so what the kernel refused on it no longer stands in the way. */
+/** Retries a file's refused choices only when no newer command is already in flight on it. */
+export function retryUnsavedIfIdle(job: string): Promise<void> | null {
+  if (pending.has(job)) return null;
+  const u = unsaved.get(job);
+  if (!u || tooLate(u)) return null;
+  return sendDecisions(job, u.ds);
+}
+
+/** The file will not be exported, so any refused choices on it no longer stand in the way. */
 export async function forgetDecisions(job: string): Promise<void> {
   await decisionsSettled(job);
   if (unsaved.delete(job)) refusedChanged();
 }
 
-/** A fresh start (tests): the jobs of the last kernel mean nothing to the next. */
+/** Fresh start for tests. */
 export function resetDecisions(): void {
   pending.clear();
   unsaved.clear();

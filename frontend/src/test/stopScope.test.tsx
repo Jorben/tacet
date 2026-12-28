@@ -128,7 +128,7 @@ describe("写入失败时“停止并清理”只清理受影响的", () => {
     expect(fake.decisionsHeld("a2")).toEqual({ 32: true });
     expect(statesOf(second)).toEqual(["awaiting_review", "extracting_detecting"]);
     expect(fake.decisionsHeld("b1")).toEqual({ 31: true });
-    expect(statesOf(parked)).toEqual(["awaiting_review"]);
+    expect(statesOf(parked)).toEqual(["resolving"]); // immediate decision already triggered re-resolution in the kernel
     expect(fake.decisionsHeld("q1")).toEqual({ 51: true });
     // the list and the screen too; what only the window held is with the kernel now
     expect(listed()).toEqual(listedBefore);
