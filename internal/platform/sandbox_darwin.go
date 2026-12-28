@@ -103,6 +103,37 @@ var systemMetadataSubpaths = []string{
 	"/dev",
 }
 
+// acceleratorMachServices are the minimal macOS XPC/Mach services required by
+// on-device CoreML, Metal shader compilation, and Apple Neural Engine workers
+// when SandboxPolicy.AllowAccelerator is true.
+var acceleratorMachServices = []string{
+	"com.apple.MTLCompilerService",
+	"com.apple.appleneuralengine",
+	"com.apple.aned",
+	"com.apple.aneuserd",
+	"com.apple.ANECompilerService",
+}
+
+// acceleratorIOKitUserClients are the minimal macOS IOKit user client classes
+// required to open Apple Silicon / Metal GPU and Apple Neural Engine compute
+// devices when SandboxPolicy.AllowAccelerator is true.
+var acceleratorIOKitUserClients = []string{
+	"AGXCommandQueue",
+	"AGXDevice",
+	"AGXDeviceUserClient",
+	"AGXSharedUserClient",
+	"H11ANEInDirectPathClient",
+	"H1xANELoadBalancerDirectPathClient",
+	"IOAccelContext",
+	"IOAccelContext2",
+	"IOAccelDevice",
+	"IOAccelDevice2",
+	"IOAccelSharedUserClient",
+	"IOAccelSharedUserClient2",
+	"IOAccelSubmitter2",
+	"IOSurfaceRootUserClient",
+}
+
 func buildSeatbeltProfile(targetPath string, policy SandboxPolicy) (string, error) {
 	resolvedTarget := resolveExistingPath(targetPath)
 	if !validSandboxPath(resolvedTarget) {
@@ -198,6 +229,12 @@ func buildSeatbeltProfile(targetPath string, policy SandboxPolicy) (string, erro
 	writeRule(&b, "file-read*", readSubpaths.sorted(), readLiterals.sorted())
 	writeRule(&b, "file-write*", writeSubpaths.sorted(), writeLiterals.sorted())
 
+	if policy.AllowAccelerator {
+		writeNamedRule(&b, "mach-lookup", "global-name", acceleratorMachServices)
+		b.WriteString("(allow iokit-get-properties)\n")
+		writeNamedRule(&b, "iokit-open", "iokit-user-client-class", acceleratorIOKitUserClients)
+	}
+
 	if policy.DenyNetwork {
 		b.WriteString("(deny network*)\n")
 	} else {
@@ -205,6 +242,22 @@ func buildSeatbeltProfile(targetPath string, policy SandboxPolicy) (string, erro
 	}
 
 	return b.String(), nil
+}
+
+func writeNamedRule(b *strings.Builder, op, predicate string, values []string) {
+	if len(values) == 0 {
+		return
+	}
+	b.WriteString("(allow ")
+	b.WriteString(op)
+	for _, v := range values {
+		b.WriteString("\n  (")
+		b.WriteString(predicate)
+		b.WriteByte(' ')
+		b.WriteString(sbplQuote(v))
+		b.WriteByte(')')
+	}
+	b.WriteString(")\n")
 }
 
 func writeRule(b *strings.Builder, op string, subpaths, literals []string) {

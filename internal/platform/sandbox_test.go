@@ -27,6 +27,9 @@ func TestDefaultSandboxPolicyDeniesNetworkAndCopiesSlices(t *testing.T) {
 	if !p.DenyNetwork {
 		t.Fatal("DefaultSandboxPolicy must default DenyNetwork to true")
 	}
+	if p.AllowAccelerator {
+		t.Fatal("DefaultSandboxPolicy must default AllowAccelerator to false")
+	}
 	reads[0] = "/mutated"
 	writes[0] = "/mutated"
 	if p.ReadPaths[0] != "/opt/read" || p.WritePaths[0] != "/opt/write" {

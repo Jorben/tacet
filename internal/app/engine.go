@@ -320,7 +320,7 @@ func (e *Engine) openWorkspace(ctx context.Context, reg *store.Registry) error {
 		return err
 	}
 	e.scratchDir = filepath.Join(opt.Dir, "scratch")
-	if err = os.MkdirAll(e.scratchDir, 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Join(e.scratchDir, "tmp"), 0o700); err != nil {
 		return err
 	}
 	e.formatPool = host.NewPool(host.PoolConfig{

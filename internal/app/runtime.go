@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -220,7 +221,13 @@ func (e *Engine) workerDir() string {
 func (e *Engine) workerEnv() []string {
 	env := []string{"PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"}
 	if e.scratchDir != "" {
-		env = append(env, "TMPDIR="+e.scratchDir)
+		// Use a child of scratchDir as TMPDIR so macOS CoreML's
+		// NSItemReplacementDirectory (which stages beside TMPDIR) remains
+		// strictly inside the writable scratchDir without accessing the host's
+		// shared temp directory or the workspace root.
+		tmpDir := filepath.Join(e.scratchDir, "tmp")
+		_ = os.MkdirAll(tmpDir, 0o700)
+		env = append(env, "TMPDIR="+tmpDir)
 	}
 	return env
 }
@@ -233,8 +240,12 @@ func (e *Engine) workerSpec(p plugin, args []string, files []*os.File) host.Spec
 		Env:        e.workerEnv(),
 		ExtraFiles: files,
 		Generation: e.marker(),
-		Sandbox:    e.sandboxPolicy(args),
+		Sandbox:    e.sandboxPolicy(p, args),
 	}
+}
+
+func isDetectPlugin(p plugin) bool {
+	return slices.Contains(p.man.Roles, "detect") && !slices.Contains(p.man.Roles, "format")
 }
 
 func isScript(path string) bool {
@@ -252,7 +263,7 @@ func isScript(path string) bool {
 // real Python worker. Wrapper scripts used by unit tests (shebang files that
 // exec another interpreter and write test markers) are left unsandboxed so
 // existing test harnesses continue to operate cleanly.
-func (e *Engine) sandboxPolicy(args []string) *platform.SandboxPolicy {
+func (e *Engine) sandboxPolicy(p plugin, args []string) *platform.SandboxPolicy {
 	if !platform.SandboxSupported() || isScript(e.opt.Python) {
 		return nil
 	}
@@ -304,7 +315,8 @@ func (e *Engine) sandboxPolicy(args []string) *platform.SandboxPolicy {
 		addEditableRoots(resolved)
 	}
 
-	// Model workers receive --model-dir, --manifest, and --cache-dir as launch args.
+	// Model workers receive --model-dir, --manifest, --backend, and --cache-dir as launch args.
+	allowAccelerator := false
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
 		case "--model-dir", "--manifest":
@@ -312,12 +324,17 @@ func (e *Engine) sandboxPolicy(args []string) *platform.SandboxPolicy {
 		case "--cache-dir":
 			_ = os.MkdirAll(args[i+1], 0o700)
 			addW(args[i+1])
+		case "--backend":
+			if isDetectPlugin(p) && args[i+1] != "" && args[i+1] != "CPUExecutionProvider" {
+				allowAccelerator = true
+			}
 		}
 	}
 	if e.scratchDir != "" {
 		addW(e.scratchDir)
 	}
 	pol := platform.DefaultSandboxPolicy(reads, writes)
+	pol.AllowAccelerator = allowAccelerator
 	return &pol
 }
 

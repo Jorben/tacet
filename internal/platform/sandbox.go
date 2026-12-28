@@ -31,10 +31,18 @@ var (
 // DenyNetwork blocks all network sockets (both loopback and outbound). Use
 // DefaultSandboxPolicy so this defaults to true; Tacet plugin workers must
 // always run with DenyNetwork: true (AR-17).
+//
+// AllowAccelerator opts in to the minimal local GPU/NPU accelerator IPC
+// permissions required by on-device ML runtimes (such as macOS CoreML, Metal,
+// and Apple Neural Engine). It defaults to false in DefaultSandboxPolicy and
+// must never be enabled for format plugins or CPU-only workers. Enabling it
+// never relaxes DenyNetwork, deny-default filesystem isolation, W^X, or
+// no-fork.
 type SandboxPolicy struct {
-	ReadPaths   []string
-	WritePaths  []string
-	DenyNetwork bool
+	ReadPaths        []string
+	WritePaths       []string
+	DenyNetwork      bool
+	AllowAccelerator bool
 }
 
 // DefaultSandboxPolicy returns a SandboxPolicy with network access denied and

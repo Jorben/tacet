@@ -14,6 +14,7 @@ import (
 
 	"github.com/jorben/tacet/internal/config"
 	"github.com/jorben/tacet/internal/detect"
+	"github.com/jorben/tacet/internal/registry"
 	"github.com/jorben/tacet/internal/snapshot"
 )
 
@@ -238,6 +239,48 @@ func TestHubRepositoryKeepsOnlyAPlainModelID(t *testing.T) {
 	} {
 		if got := hubRepository(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSandboxPolicyEnablesAcceleratorOnlyForNonCPUDetectWorkers(t *testing.T) {
+	_, py := root(t)
+	e := &Engine{
+		opt:        Options{Python: py},
+		scratchDir: t.TempDir(),
+	}
+	detectPlug := plugin{
+		module: "tacet_detect_astrlink",
+		man:    registry.Manifest{Roles: []string{"detect"}},
+	}
+	formatPlug := plugin{
+		module: "tacet_format_docx",
+		man:    registry.Manifest{Roles: []string{"format"}},
+	}
+
+	cases := []struct {
+		name string
+		plug plugin
+		args []string
+		want bool
+	}{
+		{"format plugin no args", formatPlug, nil, false},
+		{"format plugin even with backend auto", formatPlug, []string{"--backend", "auto"}, false},
+		{"detect plugin CPU only", detectPlug, []string{"--backend", "CPUExecutionProvider"}, false},
+		{"detect plugin no backend arg", detectPlug, nil, false},
+		{"detect plugin auto", detectPlug, []string{"--backend", "auto"}, true},
+		{"detect plugin CoreML", detectPlug, []string{"--backend", "CoreMLExecutionProvider"}, true},
+	}
+	for _, tc := range cases {
+		pol := e.sandboxPolicy(tc.plug, tc.args)
+		if pol == nil {
+			t.Fatalf("%s: expected non-nil sandbox policy for real python %q", tc.name, py)
+		}
+		if !pol.DenyNetwork {
+			t.Fatalf("%s: DenyNetwork must always be true", tc.name)
+		}
+		if pol.AllowAccelerator != tc.want {
+			t.Fatalf("%s: AllowAccelerator=%v, want %v", tc.name, pol.AllowAccelerator, tc.want)
 		}
 	}
 }

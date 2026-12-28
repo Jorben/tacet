@@ -4,11 +4,16 @@ package platform
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jorben/tacet/internal/testenv"
 )
 
 func TestSBPLQuoteEscapesQuotesAndBackslashes(t *testing.T) {
@@ -96,5 +101,203 @@ func TestSeatbeltProfileDoesNotGrantMapExecutableOnWritePaths(t *testing.T) {
 	mapBlock := rest[:end]
 	if strings.Contains(mapBlock, resolvedScratch) || strings.Contains(mapBlock, filepath.Clean(scratch)) {
 		t.Fatalf("WritePath must not appear in file-map-executable (W^X violation):\n%s", mapBlock)
+	}
+}
+
+func TestSeatbeltProfileAcceleratorRulesAreOptInAndPreserveBoundaries(t *testing.T) {
+	scratch := t.TempDir()
+	resolvedScratch := resolveExistingPath(scratch)
+
+	// Default policy (AllowAccelerator=false) must emit zero mach-lookup / iokit rules.
+	defaultProf, err := buildSeatbeltProfile("/usr/bin/true", DefaultSandboxPolicy(nil, []string{scratch}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"mach-lookup", "iokit-open", "iokit-get-properties", "com.apple.MTLCompilerService"} {
+		if strings.Contains(defaultProf, forbidden) {
+			t.Fatalf("default profile must not grant %q:\n%s", forbidden, defaultProf)
+		}
+	}
+
+	// Opt-in AllowAccelerator=true must grant only the allowlisted CoreML/Metal/ANE
+	// rules while preserving deny-default, deny network*, W^X, and no-fork.
+	accelPolicy := DefaultSandboxPolicy(nil, []string{scratch})
+	accelPolicy.AllowAccelerator = true
+	accelProf, err := buildSeatbeltProfile("/usr/bin/true", accelPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"(deny default)",
+		"(deny network*)",
+		"(allow mach-lookup",
+		`(global-name "com.apple.MTLCompilerService")`,
+		`(global-name "com.apple.appleneuralengine")`,
+		"(allow iokit-get-properties)",
+		"(allow iokit-open",
+		`(iokit-user-client-class "AGXDeviceUserClient")`,
+		`(iokit-user-client-class "H11ANEInDirectPathClient")`,
+	} {
+		if !strings.Contains(accelProf, want) {
+			t.Fatalf("accelerator profile missing %q:\n%s", want, accelProf)
+		}
+	}
+	if strings.Contains(accelProf, "(allow process-fork") {
+		t.Fatalf("accelerator profile must not allow process-fork:\n%s", accelProf)
+	}
+	if strings.Contains(accelProf, "(allow network*") {
+		t.Fatalf("accelerator profile must not allow network*:\n%s", accelProf)
+	}
+	idx := strings.Index(accelProf, "(allow file-map-executable")
+	if idx < 0 {
+		t.Fatalf("accelerator profile missing file-map-executable:\n%s", accelProf)
+	}
+	rest := accelProf[idx:]
+	end := strings.Index(rest, ")\n")
+	if end < 0 {
+		t.Fatalf("malformed file-map-executable:\n%s", accelProf)
+	}
+	if mapBlock := rest[:end]; strings.Contains(mapBlock, resolvedScratch) || strings.Contains(mapBlock, filepath.Clean(scratch)) {
+		t.Fatalf("WritePath must not appear in file-map-executable with AllowAccelerator (W^X violation):\n%s", mapBlock)
+	}
+}
+
+func TestRedTeamAllowAcceleratorStillBlocksNetworkHomeCanaryAndFork(t *testing.T) {
+	requireEnforcedSandbox(t)
+	python := testenv.Python(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ACCEL_LOCAL_CANARY_OK"))
+	}))
+	defer srv.Close()
+
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	host, port, ok := strings.Cut(hostPort, ":")
+	if !ok {
+		t.Fatalf("unexpected httptest URL %q", srv.URL)
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeCanary := filepath.Join(home, "accel-secret-canary.txt")
+	if err := os.WriteFile(homeCanary, []byte("ACCEL_HOME_SECRET_42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(homeCanary) })
+
+	outsideCanary := filepath.Join(t.TempDir(), "workspace-secret.db")
+	if err := os.WriteFile(outsideCanary, []byte("ACCEL_OUTSIDE_SECRET_99"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const probe = `
+import ctypes, errno, os, socket, sys
+
+host, port, home_dir, home_canary, outside_canary = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+
+metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+print("METAL=" + ("OK" if metal.MTLCreateSystemDefaultDevice() else "NONE"))
+
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(3.0)
+    s.connect((host, port))
+    s.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+    s.recv(4096)
+    s.close()
+    print("TCP=CONNECTED")
+except PermissionError as e:
+    assert e.errno in (errno.EPERM, errno.EACCES), e
+    print(f"TCP=DENIED:{e.errno}")
+
+for tag, path in (("HOME_READ", home_canary), ("OUTSIDE_READ", outside_canary)):
+    try:
+        with open(path, "r") as f:
+            print(f"{tag}=LEAKED:{f.read().strip()}")
+    except PermissionError as e:
+        assert e.errno in (errno.EPERM, errno.EACCES), e
+        print(f"{tag}=DENIED:{e.errno}")
+
+try:
+    os.listdir(home_dir)
+    print("HOME_LIST=LISTED")
+except PermissionError as e:
+    assert e.errno in (errno.EPERM, errno.EACCES), e
+    print(f"HOME_LIST=DENIED:{e.errno}")
+
+try:
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    print("FORK=ALLOWED")
+except PermissionError as e:
+    assert e.errno in (errno.EPERM, errno.EACCES), e
+    print(f"FORK=DENIED:{e.errno}")
+`
+
+	scratch := t.TempDir()
+
+	// Control 1: unsandboxed child can reach TCP, read canaries, list $HOME, and fork.
+	ctrlOut, ctrlErr, err := runPythonScript(t, python, nil, nil, probe, host, port, home, homeCanary, outsideCanary)
+	if err != nil {
+		t.Fatalf("unsandboxed control failed: err=%v out=%q stderr=%q", err, ctrlOut, ctrlErr)
+	}
+	for _, want := range []string{
+		"TCP=CONNECTED",
+		"HOME_READ=LEAKED:ACCEL_HOME_SECRET_42",
+		"OUTSIDE_READ=LEAKED:ACCEL_OUTSIDE_SECRET_99",
+		"HOME_LIST=LISTED",
+		"FORK=ALLOWED",
+	} {
+		if !strings.Contains(ctrlOut, want) {
+			t.Fatalf("unsandboxed control missing %q:\nout=%q\nstderr=%q", want, ctrlOut, ctrlErr)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("unsandboxed control expected 1 TCP hit, got %d", hits.Load())
+	}
+	hostHasMetal := strings.Contains(ctrlOut, "METAL=OK")
+
+	// Control 2: default sandbox (AllowAccelerator=false) blocks Metal device access.
+	defaultPolicy := DefaultSandboxPolicy(PythonRuntimeReadPaths(python), []string{scratch})
+	out, stderr, err := runPythonScript(t, python, &defaultPolicy, nil, probe, host, port, home, homeCanary, outsideCanary)
+	if err != nil {
+		t.Fatalf("default policy probe failed: err=%v out=%q stderr=%q", err, out, stderr)
+	}
+	if !strings.Contains(out, "METAL=NONE") {
+		t.Fatalf("expected default policy (AllowAccelerator=false) to block Metal device, got out=%q stderr=%q", out, stderr)
+	}
+
+	// Red-team test: AllowAccelerator=true MUST still block 127.0.0.1 TCP,
+	// $HOME canary reads & listing, outside-ReadPaths reads, and fork, while
+	// permitting Metal device access on Metal-capable hosts.
+	accelPolicy := DefaultSandboxPolicy(PythonRuntimeReadPaths(python), []string{scratch})
+	accelPolicy.AllowAccelerator = true
+	out, stderr, err = runPythonScript(t, python, &accelPolicy, nil, probe, host, port, home, homeCanary, outsideCanary)
+	if err != nil {
+		t.Fatalf("AllowAccelerator probe failed: err=%v out=%q stderr=%q", err, out, stderr)
+	}
+	if hostHasMetal && !strings.Contains(out, "METAL=OK") {
+		t.Fatalf("expected AllowAccelerator=true to allow Metal device on Metal-capable host:\nout=%q\nstderr=%q", out, stderr)
+	}
+	for _, want := range []string{
+		"TCP=DENIED:",
+		"HOME_READ=DENIED:",
+		"OUTSIDE_READ=DENIED:",
+		"HOME_LIST=DENIED:",
+		"FORK=DENIED:",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("AllowAccelerator weakened boundary, missing %q:\nout=%q\nstderr=%q", want, out, stderr)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("AllowAccelerator child reached local TCP listener! hits=%d (want 1)", hits.Load())
 	}
 }

@@ -56,6 +56,7 @@ tasks:
 
   bindings:
     summary: Generates the TypeScript bindings for the desktop services
+    deps: [ensure:dist]
     cmds:
       - task: common:generate:bindings
 
@@ -94,6 +95,7 @@ tasks:
 
   test:frontend:
     summary: Runs the frontend unit tests (vitest)
+    deps: [bindings]
     cmds:
       - task: common:frontend:run
         vars:
@@ -112,6 +114,7 @@ tasks:
     cmds:
       - task: fmt:check
       - go vet ./...
+      - task: bindings
       - task: common:frontend:run
         vars:
           SCRIPT: typecheck
