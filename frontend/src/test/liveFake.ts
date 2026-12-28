@@ -1,6 +1,6 @@
 import { STANDARD_CATEGORIES } from "../domain/categories";
-import { MockDecisionLedger } from "../services/mock";
-import type { EngineCategory, EngineModelRuntime, EnginePlugin, EngineSettings, ConfigItem, ConfigVersion, EngineBatch, EngineFile, EngineFinding, EnginePagePreview, EnginePresetTest, EngineService, EngineUndoResult, EngineUnit } from "../services/types";
+import { MockDecisionLedger, mockRedactText, mockSecurityInfo } from "../services/mock";
+import type { EngineBatchGroupDecisionResult, EngineBatchValueGroup, EngineCategory, EngineModelRuntime, EngineOutputPreview, EnginePlugin, EngineQuickTextResult, EngineSecurityInfo, EngineSettings, ConfigItem, ConfigVersion, EngineBatch, EngineFile, EngineFinding, EnginePagePreview, EnginePresetTest, EngineService, EngineUndoResult, EngineUnit } from "../services/types";
 
 export const cleanBatchStub = true;
 
@@ -443,6 +443,44 @@ export class FakeEngine implements EngineService {
     this.ledger.recordManual(job, 12);
     if (this.afterManual) this.units = this.afterManual;
     return 12;
+  }
+  security: EngineSecurityInfo = mockSecurityInfo();
+  batchGroupMap = new Map<string, EngineBatchValueGroup[]>();
+  outputPreviewMap = new Map<string, EngineOutputPreview>();
+  async securityInfo(): Promise<EngineSecurityInfo> {
+    this.calls.push("securityInfo");
+    return { ...this.security, recentConnections: [...(this.security.recentConnections ?? [])] };
+  }
+  async batchGroups(batch: string): Promise<EngineBatchValueGroup[]> {
+    this.calls.push("batchGroups:" + batch);
+    return (this.batchGroupMap.get(batch) ?? []).map((g) => ({ ...g, jobIds: [...(g.jobIds ?? [])] }));
+  }
+  async decideBatchGroup(batch: string, groupKey: string, keep: boolean): Promise<EngineBatchGroupDecisionResult> {
+    this.calls.push(`decideBatchGroup:${batch}:${groupKey}:${keep}`);
+    const list = this.batchGroupMap.get(batch) ?? [];
+    const hit = list.find((g) => g.key === groupKey);
+    if (!hit) return { applied: 0, appliedFindings: 0, skipped: 0 };
+    let applied = 0;
+    let skipped = 0;
+    for (const j of hit.jobIds ?? []) {
+      if (this.isClosedRow(j)) skipped++;
+      else applied++;
+    }
+    if (applied > 0) {
+      hit.decision = skipped > 0 ? "mixed" : keep ? "keep" : "redact";
+      hit.pending = 0;
+    }
+    return { applied, appliedFindings: applied > 0 ? hit.count : 0, skipped };
+  }
+  async redactText(text: string, preset?: string): Promise<EngineQuickTextResult> {
+    this.calls.push("redactText:" + (preset ?? ""));
+    return mockRedactText(text, preset);
+  }
+  async outputPreview(job: string): Promise<EngineOutputPreview> {
+    this.calls.push("outputPreview:" + job);
+    const hit = this.outputPreviewMap.get(job);
+    if (!hit) throw new Error("NOT_FOUND");
+    return { ...hit };
   }
   onBatchChanged(h: (b: EngineBatch) => void) { this.handler = h; return () => { this.handler = null; }; }
   onFilesDropped() { return () => {}; }

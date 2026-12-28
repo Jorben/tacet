@@ -3,8 +3,22 @@ package netgate
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
+	"time"
 )
+
+const maxRecentEvents = 32
+
+// Event is a sanitized record of one outbound HTTP request admitted by a Network
+// lease. It carries only host name, closed purpose tag, timestamp (unix seconds),
+// and outcome status — never paths, URLs, headers, or document content.
+type Event struct {
+	Host    string
+	Purpose string
+	At      int64
+	Status  string
+}
 
 var ErrLeaseKind = errors.New("ACTIVITY_KIND_INVALID")
 var ErrLeaseReleased = errors.New("ACTIVITY_LEASE_RELEASED")
@@ -23,6 +37,8 @@ type Gate struct {
 	mu        sync.Mutex
 	held      map[LeaseKind]uint64
 	listeners []func()
+	outbound  int
+	recent    []Event
 }
 
 type Lease struct {
@@ -120,4 +136,100 @@ func (g *Gate) State() map[LeaseKind]uint64 {
 		}
 	}
 	return copy
+}
+
+// NetworkActive reports whether a Network lease is currently held.
+func (g *Gate) NetworkActive() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held[Network] > 0
+}
+
+// OutboundCount returns the total number of outbound HTTP requests attempted
+// through this gate since start-up.
+func (g *Gate) OutboundCount() int {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.outbound
+}
+
+// RecentEvents returns a defensive copy of the most recent sanitized outbound
+// connection records, newest first (at most maxRecentEvents entries).
+func (g *Gate) RecentEvents() []Event {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.recent) == 0 {
+		return nil
+	}
+	out := make([]Event, len(g.recent))
+	for i := range g.recent {
+		out[i] = g.recent[len(g.recent)-1-i]
+	}
+	return out
+}
+
+func (g *Gate) recordEvent(ev Event) {
+	if g == nil {
+		return
+	}
+	ev.Host = sanitizeHost(ev.Host)
+	ev.Purpose = sanitizePurpose(ev.Purpose)
+	ev.Status = sanitizeStatus(ev.Status)
+	if ev.At == 0 {
+		ev.At = time.Now().Unix()
+	}
+	g.mu.Lock()
+	g.outbound++
+	if len(g.recent) >= maxRecentEvents {
+		copy(g.recent, g.recent[1:])
+		g.recent[len(g.recent)-1] = ev
+	} else {
+		g.recent = append(g.recent, ev)
+	}
+	g.mu.Unlock()
+}
+
+func sanitizeHost(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if h == "" || len(h) > 253 || strings.ContainsAny(h, "/\\:@?# \t\r\n") {
+		return "unknown"
+	}
+	return h
+}
+
+func sanitizePurpose(p string) string {
+	p = strings.ToLower(strings.TrimSpace(p))
+	if p == "" || len(p) > 32 {
+		return "network"
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return "network"
+		}
+	}
+	return p
+}
+
+func sanitizeStatus(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || len(s) > 32 {
+		return "unknown"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return "unknown"
+		}
+	}
+	return s
 }

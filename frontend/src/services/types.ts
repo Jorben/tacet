@@ -226,6 +226,73 @@ export interface EngineInfo {
   problem?: string;
 }
 
+/** One sanitized outbound connection record from netgate. */
+export interface EngineNetEvent {
+  host: string;
+  purpose: string;
+  timestamp: number;
+  status: string;
+}
+
+/** Sanitized local security posture for the security dashboard (no paths, keys or content). */
+export interface EngineSecurityInfo {
+  outboundCount: number;
+  recentConnections: EngineNetEvent[] | null;
+  workspaceEncrypted: boolean;
+  keychainProtected: boolean;
+  sandboxSupported: boolean;
+  sandboxStatus: string;
+  offlineMode: boolean;
+}
+
+/** Findings sharing the same category and value (HMAC group key) across active files in a batch. */
+export interface EngineBatchValueGroup {
+  key: string;
+  category: string;
+  sample: string;
+  count: number;
+  files: number;
+  pending: number;
+  decision: "redact" | "keep" | "mixed";
+  jobIds: string[] | null;
+}
+
+/** Outcome of applying a keep/redact decision across eligible files for one batch value group. */
+export interface EngineBatchGroupDecisionResult {
+  applied: number;
+  appliedFindings: number;
+  skipped: number;
+}
+
+/** One matched span in quick clipboard text redaction; start/end count UTF-16 code units. */
+export interface EngineQuickTextHit {
+  start: number;
+  end: number;
+  category: string;
+  text: string;
+  replacement: string;
+  action: "placeholder" | "mask" | "delete" | "keep" | string;
+}
+
+/** In-memory quick clipboard redaction result; zero files written to disk. */
+export interface EngineQuickTextResult {
+  redactedText: string;
+  findings: EngineQuickTextHit[] | null;
+  presetName: string;
+}
+
+/** Bounded read-only preview of a completed or partial job's own validated output. */
+export interface EngineOutputPreview {
+  job: string;
+  outputName: string;
+  format: string;
+  text: string;
+  truncated: boolean;
+  bytes: number;
+  digest: string;
+  previewable: boolean;
+}
+
 /** One entry of the engine's category catalog (internal/app CategoryInfo). */
 export interface EngineCategory {
   id: string;
@@ -315,6 +382,16 @@ export interface EngineService {
   addManual(job: string, seq: number, start: number, end: number, category: string): Promise<number>;
   /** Takes back a manual redaction (the finding addManual returned) with its decision. */
   withdrawManual(job: string, finding: number): Promise<void>;
+  /** Reports sanitized local security posture (outbound requests, encryption, sandbox). */
+  securityInfo(): Promise<EngineSecurityInfo>;
+  /** Aggregates findings across active/reviewable files in a batch by (category, group key). */
+  batchGroups(batch: string): Promise<EngineBatchValueGroup[]>;
+  /** Applies keep/redact across all eligible files in a batch for one group key, skipping closed files. */
+  decideBatchGroup(batch: string, groupKey: string, keep: boolean): Promise<EngineBatchGroupDecisionResult>;
+  /** Runs the Go rules engine and scheme actions in memory with zero files written to disk. */
+  redactText(text: string, preset?: string): Promise<EngineQuickTextResult>;
+  /** Reads a bounded read-only preview of a completed or partial job's own validated output. */
+  outputPreview(job: string): Promise<EngineOutputPreview>;
   /** Called with a fresh status whenever a batch changed. Returns the unsubscribe function. */
   onBatchChanged(handler: (b: EngineBatch) => void): () => void;
   /** Called with absolute paths of files dropped on the window. */
