@@ -24,7 +24,7 @@ describe("应用外壳与导航", () => {
   it("子页面显示“返回”并回到来源页", () => {
     // the model guide only shows while no model is ready
     go("fresh");
-    press("前往下载");
+    press("管理模型");
     expect($("#tbTitle")!.textContent).toContain("插件");
     press("返回");
     expect($("#tbTitle")!.textContent).toContain("Tacet");

@@ -60,6 +60,21 @@ export const effectiveTreatment = (p: Pick<Preset, "cats" | "stored">, id: strin
 export const confidenceOf = (m: ModelPlugin | undefined): { rec: number; min: number } => ({ rec: m?.confRec ?? 0.5, min: m?.confMin ?? 0.3 });
 export const formatConfidence = (v: number | string): string => (+v).toFixed(2);
 
+/** Plain-language tier for a confidence threshold relative to the model's calibrated recommendation. */
+export interface ConfidenceTier {
+  tier: "strict" | "balanced" | "lenient";
+  label: string;
+  short: string;
+  desc: string;
+}
+
+export function confidenceTier(v: number, rec: number): ConfidenceTier {
+  const diff = Math.round((v - rec) * 100);
+  if (diff < 0) return { tier: "strict", label: "严格 · 宁可多涂", short: "严格", desc: "宁可多涂 · 命中更多，减少漏检" };
+  if (diff > 0) return { tier: "lenient", label: "宽松 · 减少误报", short: "宽松", desc: "减少误报 · 命中更少，可能漏检" };
+  return { tier: "balanced", label: "平衡 · 推荐", short: "平衡", desc: "推荐 · 兼顾准确与召回" };
+}
+
 export const modelById = (models: ModelPlugin[], id: string | null | undefined): ModelPlugin | undefined => models.find((m) => m.id === id);
 export const findPresetByName = (presets: Preset[], name: string): Preset => presets.find((p) => p.name === name) || presets[0]!;
 export const presetNeedsModel = (presets: Preset[], name: string): boolean => findPresetByName(presets, name).det === "model";

@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent } from "@testing-library/react";
 import { store } from "../store";
 import { homeRelative, hubUrl, splitPath } from "../actions/models";
+import { stopConfigSync } from "../actions/liveConfig";
 import { FakeEngine } from "./liveFake";
 import { setService } from "../services";
 import { mockService } from "../services/mock";
@@ -12,13 +13,47 @@ beforeAll(mountApp);
 beforeEach(() => vi.useFakeTimers());
 
 describe("模型准备状态", () => {
-  it("首次使用：待下载引导，进入插件页可见模型卡片", () => {
+  it("首次使用：待下载引导说明仅规则与本地模型差异，支持一键内联下载与跳转插件页", () => {
     go("fresh");
-    expect(win()).toContain("请先下载隐私识别模型");
-    press("前往下载");
+    expect(win()).toContain("仅规则方案现已可用");
+    expect(win()).toContain("人名、地址、机构");
+    press("管理模型");
     expect($('#modelPlugins [data-model="astr"]')).toBeTruthy();
     expect(win()).toContain("下载模型");
     expect(win()).toContain("权重约 72 MiB");
+  });
+
+  it("首页引导：一键下载模型在首页内联显示进度、可暂停与继续，就绪后自动隐藏", () => {
+    go("fresh");
+    press("一键下载模型");
+    expect($("#tbTitle")!.textContent).toContain("Tacet");
+    expect($("[data-home-guide] progress")).toBeTruthy();
+    expect(win()).toContain("正在下载 AstrLink Guard");
+    tick(500 * 4);
+    expect($("[data-home-guide]")!.textContent).toContain("20%");
+    press("暂停");
+    expect(win()).toContain("模型下载已暂停");
+    expect($("[data-home-guide] progress")).toBeTruthy();
+    press("继续下载");
+    tick(500 * 16);
+    expect(win()).toContain("正在校验 AstrLink Guard");
+    tick(500);
+    expect(win()).toContain("正在准备本地识别模型 AstrLink Guard");
+    tick(500);
+    expect($("[data-home-guide]")).toBeNull();
+  });
+
+  it("首页一键下载在连接真实引擎时直接调用 downloadModel", async () => {
+    const engine = new FakeEngine();
+    setService({ ...mockService, engine });
+    try {
+      go("fresh");
+      await act(async () => { press("一键下载模型"); });
+      expect(engine.calls).toContain("downloadModel:astr");
+    } finally {
+      stopConfigSync();
+      setService(null);
+    }
   });
 
   it("插件页显示模型的推理设备与存储位置（内核报告时）", () => {
@@ -188,10 +223,11 @@ describe("模型准备状态", () => {
     expect(win()).toContain("需处理");
   });
 
-  it("已暂停：首页提示继续准备", () => {
+  it("已暂停：首页内联显示进度并可直接继续下载", () => {
     go("model-paused");
     expect(win()).toContain("模型下载已暂停，已下载的部分会保留。");
-    expect(win()).toContain("继续准备");
+    expect($("[data-home-guide] progress")).toBeTruthy();
+    expect(win()).toContain("继续下载");
   });
 
   it("加载与试运行：正在准备本地识别，完成后就绪", () => {
@@ -239,12 +275,11 @@ describe("模型准备状态", () => {
     expect($(".toast")!.textContent).toContain("请先完成或停止当前文档处理");
   });
 
-  it("标题栏入口只在模型待下载时出现，网络状态随下载变化", () => {
+  it("标题栏入口只在模型待下载时出现，网络状态随首页一键下载变化", () => {
     go("fresh");
     expect(($("#modelShell") as HTMLElement).hidden).toBe(false);
     expect($("#networkState")!.getAttribute("aria-label")).toBe("本机处理 · 未联网");
-    press("前往下载");
-    press("下载模型");
+    press("一键下载模型");
     expect($("#networkState")!.getAttribute("aria-label")).toBe("正在下载模型 · 文档留在本机");
     expect($$("#modelShell")).toHaveLength(1);
   });

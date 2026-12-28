@@ -1,6 +1,16 @@
 // Fixed vocabulary of the product: labels and the exception groups a batch can raise. Categories are not
 // fixed: they are data of the category catalog (./categories).
-import type { Boundary, FileStatus, GroupAction, ModelErrorKind, ModelStatus } from "./types";
+import type { Boundary, FileStatus, GroupAction, ModelErrorKind, ModelStatus, RedactStyle } from "./types";
+
+/** Redact style groups shared by the settings gallery and the scheme preview picker. */
+export const REDACT_STYLE_GROUPS: [string, [RedactStyle, string][]][] = [
+  ["经典", [["black", "纯黑"], ["gray", "深灰"], ["mosaic", "马赛克"], ["stripe", "斜纹"]]],
+  ["趣味", [["heart", "粉色爱心"], ["paw", "小猫脚印"], ["snow", "雪花"], ["seal", "奉旨回避"], ["star", "星空"], ["dot", "柠檬波点"], ["rainbow", "彩虹"], ["plaid", "薄荷格纹"]]],
+];
+
+const REDACT_STYLE_MAP = Object.fromEntries(REDACT_STYLE_GROUPS.flatMap(([, items]) => items)) as Record<RedactStyle, string>;
+
+export const redactStyleLabel = (v: RedactStyle | undefined): string => REDACT_STYLE_MAP[v || "black"] ?? "纯黑";
 
 export const BOUNDARY_LABELS: Record<Exclude<Boundary, "">, string> = { digit: "数字", word: "字母或数字" };
 
@@ -35,7 +45,7 @@ export const FILE_STATUS: Record<FileStatus, [string, string]> = {
 };
 
 /** Formats the engine can read; anything else fails the precheck. */
-export const SUPPORTED_EXTENSIONS = ["pdf", "docx", "txt", "md", "log", "csv", "jsonl", "json"];
+export const SUPPORTED_EXTENSIONS = ["pdf", "docx", "xlsx", "txt", "md", "log", "csv", "jsonl", "json"];
 
 /** Definition of an exception group; `perRange` is how many items one member file contributes. */
 export interface GroupDefinition {

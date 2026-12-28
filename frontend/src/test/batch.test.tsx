@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
-import { getState } from "../store";
+import { getState, store } from "../store";
 import { timers } from "../actions/timers";
 import { openBatchFile } from "../actions/batch";
 import { $, $$, button, click, go, key, menuTexts, mountApp, pick, press, tick, type as typeInto, win } from "./helpers";
@@ -11,25 +11,45 @@ beforeEach(() => vi.useFakeTimers());
 const batch = () => getState().batch!;
 
 describe("批量 · 预检", () => {
-  it("显示份数、格式统计、无法处理弹层与全部设置项", () => {
+  it("渐进式披露：默认仅展示核心三项、真实文案，更多选项默认折叠并汇总安全默认值", () => {
     go("b1");
     expect($("#tbTitle")!.textContent).toContain("批次 · 214 份");
     expect(win()).toContain("DOCX 111");
     expect(win()).toContain("无法处理 3");
-    for (const t of ["方式", "方案", "图像与嵌入", "导出位置", "验证后自动导出", "中断后可恢复", "开始处理"]) expect(win()).toContain(t);
+    expect(win()).toContain("需密码 2");
+    for (const t of ["方案", "导出位置", "更多选项", "开始处理"]) expect(win()).toContain(t);
+    // Fake strings and unoffered unattended mode must not appear anywhere on PrecheckPage.
+    expect(win()).not.toContain("T0001.pdf");
+    expect(win()).not.toContain("86 GiB");
+    expect(win()).not.toContain("无人值守");
+    // Footer shows truthful model readiness and real output directory.
+    expect($(".pc-foot")!.textContent).toContain("AstrLink Guard 已就绪");
+    expect($(".pc-foot")!.textContent).toContain("导出至 桌面 / 已脱敏");
+    // Secondary settings live inside the collapsed details section with a concise summary line.
+    const more = $(".pc-more") as HTMLDetailsElement;
+    expect(more).toBeTruthy();
+    expect(more.open).toBe(false);
+    expect($(".pc-more-summary")!.textContent).toBe("引导 · 图像涂抹 · 自动导出 · 保留 7 天");
+    click(".pc-more > summary");
+    expect(more.open).toBe(true);
+    for (const t of ["方式", "图像与嵌入", "验证后自动导出", "中断后可恢复"]) expect(more.textContent).toContain(t);
     press("无法处理 3");
     expect($("#layer .pop")!.textContent).toContain("无法处理 · 不会导出");
     expect($("#layer .pop")!.textContent).toMatch(/格式不支持|文件已损坏|超过 2,000 页/);
   });
 
-  it("方式切换：引导 / 无人值守（自动导出锁定）/ 严格", () => {
+  it("方式切换：仅提供引导 / 严格（无无人值守），摘要随选择同步更新", () => {
     go("b1");
-    press("无人值守");
-    expect(button("无人值守").getAttribute("aria-pressed")).toBe("true");
-    expect(button("验证后自动导出").hasAttribute("disabled")).toBe(true);
+    click(".pc-more > summary");
+    const modeRow = $$(".row").find((r) => r.querySelector(".rl")?.textContent === "方式")!;
+    expect($$(".seg button", modeRow).map((b) => b.textContent)).toEqual(["引导", "严格"]);
     press("严格");
+    expect(button("严格").getAttribute("aria-pressed")).toBe("true");
     expect(button("验证后自动导出").hasAttribute("disabled")).toBe(false);
+    expect($(".pc-more-summary")!.textContent).toContain("严格 ·");
     press("引导");
+    expect(button("引导").getAttribute("aria-pressed")).toBe("true");
+    expect($(".pc-more-summary")!.textContent).toContain("引导 ·");
   });
 
   it("预检菜单：方案、图像、导出位置、保留天数；自动导出开关", () => {
@@ -40,15 +60,40 @@ describe("批量 · 预检", () => {
     pick("日志清理");
     expect(rowButton("方案").textContent).toContain("日志清理");
     expect(win()).toContain("仅规则 · 无需模型");
+    click(".pc-more > summary");
     click(rowButton("图像与嵌入"));
     pick("保留");
     expect(rowButton("图像与嵌入").textContent).toContain("保留 · 部分结果");
+    expect($(".pc-more-summary")!.textContent).toContain("图像保留");
     click(rowButton("中断后可恢复"));
     pick("30");
     expect(rowButton("中断后可恢复").textContent).toContain("保留 30 天");
+    expect($(".pc-more-summary")!.textContent).toContain("保留 30 天");
     const before = button("验证后自动导出").getAttribute("aria-checked");
     press("验证后自动导出");
     expect(button("验证后自动导出").getAttribute("aria-checked")).not.toBe(before);
+    expect($(".pc-more-summary")!.textContent).toContain("手动导出");
+  });
+
+  it("真实批次导出位置：长路径仅在说明行缩写展示、按钮不重复拉宽，空输出回退为“默认位置”", () => {
+    go("b1");
+    const longDir = "/Users/jorben/Documents/Projects/ClientAudit2026/Q4-Confidential-Exports/redacted-output-folder";
+    act(() => store.update((d) => {
+      d.batch!.out = longDir;
+      d.batch!.live = { id: "b0001", jobs: [], outputDir: longDir };
+    }));
+    const outRow = $(".pc-out-row")!;
+    expect(outRow.querySelector(".rs")!.textContent).toBe("~/Documents/Projects/ClientAudit2026/Q4-Confidential-Exports/redacted-output-folder");
+    expect(outRow.querySelector(".rs")!.getAttribute("title")).toBe(longDir);
+    expect(outRow.querySelector(".pc-out-btn")!.textContent).toBe("更改位置");
+    expect($(".pc-foot")!.textContent).toContain("导出至 ~/Documents/Projects/ClientAudit2026/Q4-Confidential-Exports/redacted-output-folder");
+    // Empty outputDir & empty out falls back to "默认位置" instead of rendering blank.
+    act(() => store.update((d) => {
+      d.batch!.out = "";
+      d.batch!.live = { id: "b0001", jobs: [], outputDir: "" };
+    }));
+    expect(outRow.querySelector(".pc-out-btn")!.textContent).toBe("默认位置");
+    expect($(".pc-foot")!.textContent).toContain("导出至 默认位置");
   });
 
   it("取消回到首页", () => {
@@ -292,6 +337,7 @@ describe("批量 · 结果与清单", () => {
 
   it("验证后自动导出关闭时出现“待导出”横幅与导出确认", () => {
     go("b1");
+    click(".pc-more > summary");
     press("验证后自动导出");
     press("开始处理");
     tick(240 * 40);

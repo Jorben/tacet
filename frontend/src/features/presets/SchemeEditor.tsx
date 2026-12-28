@@ -1,14 +1,16 @@
+import { Fragment } from "react";
 import { useAppState } from "../../store";
 import {
-  openConfidenceMenu, openPresetModelMenu, openPresetMoreMenu, openPresetRulesMenu, copyPreset, newPreset, selectPreset, setCategoryTreatment, setDetection, showInConfig, startImport,
+  openConfidenceMenu, openPresetModelMenu, openPresetMoreMenu, openPresetRulesMenu, openRedactStyleMenu, copyPreset, newPreset, selectPreset, setCategoryTreatment, setDetection, showInConfig, startImport,
 } from "../../actions/presets";
-import { MODEL_LABELS } from "../../domain/catalog";
+import { MODEL_LABELS, redactStyleLabel } from "../../domain/catalog";
+import { categoryName, categoryPlaceholder, type CategoryInfo } from "../../domain/categories";
 import {
-  availableRulesets, confidenceOf, effectiveTreatment, formatConfidence, modelById, presetConfidence, presetCategorySources, rulesetDetecting, schemeCategories,
+  availableRulesets, confidenceOf, confidenceTier, effectiveTreatment, formatConfidence, modelById, presetConfidence, presetCategorySources, rulesetDetecting, schemeCategories,
   type CategorySource,
 } from "../../domain/presets";
 import { openModal } from "../../overlay/store";
-import type { Preset, PresetTreatment, Ruleset } from "../../domain/types";
+import type { CategoryId, Preset, PresetTreatment, RedactStyle, Ruleset } from "../../domain/types";
 import { Button, Icon, IconButton, List, Pill, Row, SectionTitle, SelectButton, Segmented, tip } from "../../ui";
 import { CategoryRow } from "./CategoryRow";
 import { ConfigHeader, ReadonlyNotice, RefLinks } from "./ConfigHeader";
@@ -21,10 +23,23 @@ const TREATMENT_OPTIONS = [
   { value: "off", label: "关闭" },
 ] as const;
 
+const PREVIEW_PARTS: (string | { cat: CategoryId; sample: string })[] = [
+  "联系人：",
+  { cat: "person", sample: "张雨桐" },
+  "，手机 ",
+  { cat: "phone", sample: "13812345678" },
+  "，身份证 ",
+  { cat: "id_number", sample: "330106199203154827" },
+  "，邮箱 ",
+  { cat: "email", sample: "zhangyt@example.com" },
+  "。",
+];
+
 function ConfidenceRow({ preset: p, locked }: { preset: Preset; locked: boolean }) {
   const models = useAppState((s) => s.models);
   const c = confidenceOf(modelById(models, p.model));
   const v = presetConfidence(p, models);
+  const tier = confidenceTier(v, c.rec);
   return (
     <div className="row" style={{ flexWrap: "wrap", rowGap: 8 }}>
       <span className="ri">
@@ -36,17 +51,90 @@ function ConfidenceRow({ preset: p, locked }: { preset: Preset; locked: boolean 
       </div>
       <span className="rv">
         {v > c.rec && (
-          <Pill tone="warn" tabIndex={0} {...tip("高于推荐值，可能漏掉更多敏感信息；模型识别的类别不能无人值守处理", { align: "end" })}>
+          <Pill tone="warn" tabIndex={0} {...tip("高于推荐值，可能漏掉更多敏感信息", { align: "end" })}>
             <Icon name="alert" size={12} />
             可能漏检
           </Pill>
         )}
         <SelectButton disabled={locked} chevron={!locked} onClick={(e) => openConfidenceMenu(e.currentTarget)}>
-          {formatConfidence(v)}
-          <span className="muted sm">{v === c.rec ? "推荐" : "推荐 " + formatConfidence(c.rec)}</span>
+          <span>{tier.label}</span>
+          <span className="muted sm num">{formatConfidence(v)}</span>
         </SelectButton>
       </span>
     </div>
+  );
+}
+
+/** Live WYSIWYG preview showing how sample text renders under the scheme's current treatments and redact style. */
+function SchemePreview({ preset: p, sources, catalog, redactStyle }: { preset: Preset; sources: Map<string, CategorySource>; catalog: readonly CategoryInfo[]; redactStyle: RedactStyle }) {
+  const styleName = redactStyleLabel(redactStyle);
+  return (
+    <section className="scheme-pv" aria-label="方案实时效果预览">
+      <div className="scheme-pv-head">
+        <span className="scheme-pv-title">
+          <Icon name="eye" size={14} />
+          <span>示例文本按当前设置导出效果</span>
+        </span>
+        <SelectButton small aria-label={"涂抹样式：" + styleName} onClick={(e) => openRedactStyleMenu(e.currentTarget)}>
+          <span className="scheme-pv-swatch" data-redact={redactStyle} aria-hidden="true" />
+          <span>涂抹样式：{styleName}</span>
+        </SelectButton>
+      </div>
+      <div className="scheme-pv-paper">
+        {PREVIEW_PARTS.map((part, i) => {
+          if (typeof part === "string") return <Fragment key={i}>{part}</Fragment>;
+          const t = effectiveTreatment(p, part.cat, sources);
+          const name = categoryName(catalog, part.cat);
+          const detected = sources.has(part.cat);
+          if (t === "mask") {
+            return (
+              <span
+                key={i}
+                className="scheme-pv-token mask"
+                data-preview-cat={part.cat}
+                data-preview-treatment="mask"
+                aria-label={`${name}：涂抹`}
+                {...tip(`${name} · 涂抹（${styleName}）`, { placement: "above" })}
+              >
+                {part.sample}
+              </span>
+            );
+          }
+          if (t === "ph") {
+            const ph = categoryPlaceholder(catalog, part.cat);
+            return (
+              <span
+                key={i}
+                className="scheme-pv-token ph"
+                data-preview-cat={part.cat}
+                data-preview-treatment="ph"
+                aria-label={`${name}：占位 ${ph}`}
+                {...tip(`${name} · 替换为 ${ph}`, { placement: "above" })}
+              >
+                {ph}
+              </span>
+            );
+          }
+          return (
+            <span
+              key={i}
+              className="scheme-pv-token off"
+              data-preview-cat={part.cat}
+              data-preview-treatment="off"
+              aria-label={`${name}：保留原文`}
+              {...tip(detected ? `${name} · 已关闭（保留原文）` : `${name} · 当前方案不识别（保留原文）`, { placement: "above" })}
+            >
+              {part.sample}
+            </span>
+          );
+        })}
+      </div>
+      <div className="scheme-pv-legend" aria-hidden="true">
+        <span><span className="scheme-pv-dot-mask" /> 涂抹</span>
+        <span><span className="scheme-pv-dot-ph">[占位]</span> 占位符替换</span>
+        <span><span className="scheme-pv-dot-off">原文</span> 不处理 / 不识别</span>
+      </div>
+    </section>
   );
 }
 
@@ -112,6 +200,7 @@ export function SchemeEditor() {
   const catalog = useAppState((s) => s.categories);
   const selected = useAppState((s) => s.presetSel);
   const home = useAppState((s) => s.homePreset);
+  const redactStyle = useAppState((s) => s.settings.redact || "black");
   const p = presets.find((x) => x.id === selected) ?? presets[0];
   const list = (
     <ItemList
@@ -191,6 +280,8 @@ export function SchemeEditor() {
             </SelectButton>
           </Row>
         </List>
+        <SectionTitle>效果预览</SectionTitle>
+        <SchemePreview preset={p} sources={sources} catalog={catalog} redactStyle={redactStyle} />
         <SectionTitle>
           类别处理
           <span className="sec-note">{detected.length} 个可设置</span>
