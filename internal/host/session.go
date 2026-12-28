@@ -59,15 +59,45 @@ type rpcMessage struct {
 	Error   json.RawMessage `json:"error,omitempty"`
 }
 
+var (
+	sessionSchemasOnce sync.Once
+	sessionSchemas     *Schemas
+	sessionSchemasErr  error
+)
+
+func compiledSessionSchemas() (*Schemas, error) {
+	sessionSchemasOnce.Do(func() {
+		s, err := NewSchemas()
+		if err != nil {
+			sessionSchemasErr = err
+			return
+		}
+		for _, pair := range [][2]string{
+			{"rpc.schema.json", "Message"},
+			{"initialize.schema.json", "Params"},
+			{"initialize.schema.json", "Result"},
+			{"stream.schema.json", "Item"},
+			{"stream.schema.json", "Credit"},
+			{"stream.schema.json", "End"},
+			{"lifecycle.schema.json", "Task"},
+			{"lifecycle.schema.json", "Cancel"},
+			{"lifecycle.schema.json", "Empty"},
+			{"lifecycle.schema.json", "Health"},
+		} {
+			if err = s.Compile(pair[0], pair[1]); err != nil {
+				sessionSchemasErr = err
+				return
+			}
+		}
+		sessionSchemas = s
+	})
+	return sessionSchemas, sessionSchemasErr
+}
+
 func NewSession(transport Transport) (*Session, error) {
-	schemas, err := NewSchemas()
+	schemas, err := compiledSessionSchemas()
 	if err != nil {
 		return nil, err
-	}
-	for _, pair := range [][2]string{{"rpc.schema.json", "Message"}, {"initialize.schema.json", "Params"}, {"initialize.schema.json", "Result"}, {"stream.schema.json", "Item"}, {"stream.schema.json", "Credit"}, {"stream.schema.json", "End"}, {"lifecycle.schema.json", "Task"}, {"lifecycle.schema.json", "Cancel"}} {
-		if err = schemas.Compile(pair[0], pair[1]); err != nil {
-			return nil, err
-		}
 	}
 	s := &Session{transport: transport, schemas: schemas, incoming: make(chan sessionMessage, 2), done: make(chan struct{}), next: 1}
 	go func() {
@@ -203,6 +233,43 @@ func (s *Session) Capability(name string) bool {
 	s.callMu.Lock()
 	defer s.callMu.Unlock()
 	return s.capabilities[name]
+}
+
+// Closed reports whether the session has been closed.
+func (s *Session) Closed() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Health verifies that an initialized worker is still responsive on the
+// protocol control lane. Any transport, deadline, or schema error closes the
+// session so a pooled caller knows the worker cannot be reused.
+func (s *Session) Health(ctx context.Context) error {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	if !s.ready || s.Closed() {
+		return ErrProtocolSession
+	}
+	id := s.next
+	s.next++
+	if err := s.sendContext(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": "health", "params": map[string]any{}}); err != nil {
+		s.Close()
+		return err
+	}
+	message, err := s.receive(ctx)
+	if err != nil {
+		s.Close()
+		return err
+	}
+	if message.ID != id || len(message.Error) > 0 || s.schemas.Validate("lifecycle.schema.json", "Health", message.Result) != nil {
+		s.Close()
+		return ErrProtocolSession
+	}
+	return nil
 }
 
 // StreamOutcome is still a stage result, never evidence of publish readiness.

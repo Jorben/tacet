@@ -45,9 +45,9 @@ var allowed = map[string][]string{
 	"kernel": {},
 	"gui":    {"app", "query"},
 	"cli":    {"app", "query"},
-	// app is the composition root: besides the domain it wires the process, resource and
-	// key infrastructure that no domain module may reach (documented deviation from 2.3).
-	"app":   plus(domain, "store", "update", "host", "refs", "keys", "netgate", "platform", "lifecycle", "retention"),
+	// app is the composition root: besides the domain it wires the process, resource,
+	// native format drivers, and key infrastructure that no domain module may reach (documented deviation from 2.3).
+	"app":   plus(domain, "store", "update", "host", "refs", "keys", "netgate", "platform", "lifecycle", "retention", "nativefmt"),
 	"query": plus(domain, "store"),
 	// lifecycle runs the start-up and exit orders across these modules.
 	"lifecycle": {"app", "workspace", "jobs", "sched", "host", "publish", "review", "retention", "platform"},
@@ -83,11 +83,15 @@ var allowed = map[string][]string{
 	"models":     {"netgate", "host", "store"},
 	"host":       {"platform", "keys", "store", "envs"},
 	"refs":       {"platform", "keys", "store", "envs"},
-	"store":      {"platform"},
-	"keys":       {"platform"},
-	"netgate":    {"platform"},
-	"platform":   {},
-	"archtest":   {},
+	// nativefmt provides pluggable pure-Go format drivers (TXT/MD/LOG, CSV, JSON/JSONL)
+	// speaking the same host.Session format protocol as out-of-process plugins. No domain
+	// module imports it, preserving AR-01 and MD-06.
+	"nativefmt": {"host", "store"},
+	"store":     {"platform"},
+	"keys":      {"platform"},
+	"netgate":   {"platform"},
+	"platform":  {},
+	"archtest":  {},
 	// testenv is test support, not a module of the design: only _test.go files
 	// import it, which TestInternalImportsFollowTheDesign holds (no module
 	// lists it, and test files are not read there).

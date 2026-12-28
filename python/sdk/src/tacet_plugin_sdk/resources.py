@@ -11,6 +11,7 @@ import hashlib
 import io
 import os
 import struct
+import threading
 from contextlib import contextmanager
 from typing import BinaryIO
 
@@ -128,19 +129,204 @@ class ResourceWriter:
             self._cipher = None
 
 
+_PROXY_OP_SIZE = 1
+_PROXY_OP_PREAD = 2
+_PROXY_OP_APPEND = 3
+_PROXY_STATUS_OK = 0
+_PROXY_MAX_CHUNK = 1 << 20
+
+_proxy_singleton = None
+_proxy_init_lock = threading.Lock()
+
+
+class _ProxyClient:
+    """Host resource proxy over a dedicated pipe pair (TACET_PROXY_RFD/WFD).
+
+    Lets a long-lived pooled worker access per-task host handles without
+    receiving filesystem paths or spawning a fresh process per stage/page.
+    """
+
+    def __init__(self, rfd: int, wfd: int):
+        self._r = os.fdopen(rfd, 'rb', buffering=0)
+        self._w = os.fdopen(wfd, 'wb', buffering=0)
+        self._lock = threading.Lock()
+
+    def _read_exact(self, n: int) -> bytes:
+        chunks = []
+        rem = n
+        while rem:
+            chunk = self._r.read(rem)
+            if not chunk:
+                raise ResourceError('RESOURCE_CAPABILITY_INVALID')
+            chunks.append(chunk)
+            rem -= len(chunk)
+        return b''.join(chunks)
+
+    def _write_all(self, data: bytes | memoryview):
+        view = memoryview(data)
+        while view:
+            n = self._w.write(view)
+            if n is None or n <= 0:
+                raise ResourceError('RESOURCE_WRITE_FAILED')
+            view = view[n:]
+
+    def _call(self, op: int, handle: int, offset: int = 0, length: int = 0, payload: bytes | memoryview = b''):
+        hdr = struct.pack('>BIqI', op, handle, offset, length)
+        with self._lock:
+            self._write_all(hdr)
+            if payload:
+                self._write_all(payload)
+            rhdr = self._read_exact(13)
+            status, value, rlen = struct.unpack('>BqI', rhdr)
+            data = self._read_exact(rlen) if rlen else b''
+        if status != _PROXY_STATUS_OK:
+            raise ResourceError('RESOURCE_CAPABILITY_INVALID')
+        return value, data
+
+    def size(self, handle: int) -> int:
+        value, _ = self._call(_PROXY_OP_SIZE, handle)
+        return value
+
+    def pread(self, handle: int, offset: int, length: int) -> bytes:
+        if length == 0:
+            return b''
+        _, data = self._call(_PROXY_OP_PREAD, handle, offset=offset, length=length)
+        return data
+
+    def append(self, handle: int, data: bytes | memoryview) -> int:
+        view = memoryview(data)
+        total = 0
+        while view:
+            chunk = view[:_PROXY_MAX_CHUNK]
+            written, _ = self._call(_PROXY_OP_APPEND, handle, length=len(chunk), payload=chunk)
+            total += written
+            view = view[len(chunk):]
+        return total
+
+
+def _get_proxy_client() -> _ProxyClient | None:
+    global _proxy_singleton
+    rfd_str = os.environ.get('TACET_PROXY_RFD')
+    wfd_str = os.environ.get('TACET_PROXY_WFD')
+    if not rfd_str or not wfd_str:
+        return None
+    with _proxy_init_lock:
+        if _proxy_singleton is None:
+            rfd, wfd = int(rfd_str), int(wfd_str)
+            if rfd < 3 or wfd < 3 or rfd == wfd:
+                raise ResourceError('RESOURCE_CAPABILITY_INVALID')
+            _proxy_singleton = _ProxyClient(rfd, wfd)
+        return _proxy_singleton
+
+
+class _ProxyFile:
+    """File-like object backed by the host ResourceProxy (zero paths)."""
+
+    def __init__(self, client: _ProxyClient, handle: int, writable: bool):
+        self._client = client
+        self._handle = handle
+        self._writable = writable
+        self._pos = 0
+        self._closed = False
+        if not writable:
+            # Verify the handle is valid and readable up front (mirrors os.fdopen).
+            self._client.size(handle)
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def readable(self):
+        return not self._closed and not self._writable
+
+    def writable(self):
+        return not self._closed and self._writable
+
+    def seekable(self):
+        return not self._closed and not self._writable
+
+    def tell(self):
+        if self._closed:
+            raise ResourceError('RESOURCE_CLOSED')
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET):
+        if self._closed or self._writable:
+            raise ResourceError('RESOURCE_CLOSED' if self._closed else 'RESOURCE_CAPABILITY_INVALID')
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._pos + offset
+        elif whence == io.SEEK_END:
+            target = self._client.size(self._handle) + offset
+        else:
+            raise ResourceError('RESOURCE_INVALID')
+        if target < 0:
+            raise ResourceError('RESOURCE_INVALID')
+        self._pos = target
+        return target
+
+    def read(self, size: int = -1) -> bytes:
+        if self._closed or self._writable:
+            raise ResourceError('RESOURCE_CLOSED' if self._closed else 'RESOURCE_CAPABILITY_INVALID')
+        if size == 0:
+            return b''
+        if size < 0:
+            out = bytearray()
+            while True:
+                chunk = self._client.pread(self._handle, self._pos, _PROXY_MAX_CHUNK)
+                if not chunk:
+                    break
+                self._pos += len(chunk)
+                out.extend(chunk)
+            return bytes(out)
+        out = bytearray()
+        rem = size
+        while rem > 0:
+            chunk = self._client.pread(self._handle, self._pos, min(rem, _PROXY_MAX_CHUNK))
+            if not chunk:
+                break
+            self._pos += len(chunk)
+            out.extend(chunk)
+            rem -= len(chunk)
+        return bytes(out)
+
+    def readinto(self, buffer):
+        data = self.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+    def write(self, data):
+        if self._closed or not self._writable:
+            raise ResourceError('RESOURCE_CLOSED' if self._closed else 'RESOURCE_CAPABILITY_INVALID')
+        return self._client.append(self._handle, data)
+
+    def flush(self):
+        if self._closed:
+            raise ResourceError('RESOURCE_CLOSED')
+
+    def close(self):
+        self._closed = True
+
+
 @contextmanager
 def inherited_reader(reference: dict):
-    """Open only a host-issued inherited descriptor; never interpret a path.
+    """Open only a host-issued inherited or host-proxied descriptor; never interpret a path.
 
-    Schema and attempt admission are required before this boundary. Platforms
-    without CRT-compatible inherited descriptors need the host proxy adapter.
+    Schema and attempt admission are required before this boundary. When the host
+    launches a pooled worker with TACET_PROXY_RFD/WFD, I/O is transparently routed
+    through the host resource proxy pipe so one worker can serve multiple tasks.
     """
     descriptor = reference.get('handle')
     if type(descriptor) is not int or descriptor < 3 or reference.get('mode') != 'read':
         raise ResourceError('RESOURCE_CAPABILITY_INVALID')
     owned = None
     try:
-        owned = os.fdopen(os.dup(descriptor), 'rb')
+        proxy = _get_proxy_client()
+        if proxy is not None:
+            owned = _ProxyFile(proxy, descriptor, writable=False)
+        else:
+            owned = os.fdopen(os.dup(descriptor), 'rb')
         encryption = reference.get('encryption')
         if encryption:
             key = bytes.fromhex(encryption['key_hex'])
@@ -152,6 +338,8 @@ def inherited_reader(reference: dict):
         finally:
             if source is not owned:
                 source.close()
+    except ResourceError:
+        raise
     except (OSError, KeyError, ValueError):
         raise ResourceError('RESOURCE_CAPABILITY_INVALID') from None
     finally:
@@ -161,7 +349,7 @@ def inherited_reader(reference: dict):
 
 @contextmanager
 def inherited_writer(reference: dict, limit: int):
-    """Open a host-issued inherited append-only descriptor as an encrypted writer.
+    """Open a host-issued inherited or host-proxied append-only descriptor as an encrypted writer.
 
     The host opens the descriptor with O_APPEND; the segment writer only appends
     ciphertext. A plaintext (unencrypted) write capability is refused.
@@ -172,10 +360,16 @@ def inherited_writer(reference: dict, limit: int):
         raise ResourceError('RESOURCE_CAPABILITY_INVALID')
     owned = None
     try:
-        owned = os.fdopen(os.dup(descriptor), 'ab')
+        proxy = _get_proxy_client()
+        if proxy is not None:
+            owned = _ProxyFile(proxy, descriptor, writable=True)
+        else:
+            owned = os.fdopen(os.dup(descriptor), 'ab')
         writer = ResourceWriter(owned, bytes.fromhex(encryption['key_hex']), encryption['resource_id'], limit)
         yield writer
         writer.close()
+    except ResourceError:
+        raise
     except (OSError, KeyError, ValueError):
         raise ResourceError('RESOURCE_CAPABILITY_INVALID') from None
     finally:
