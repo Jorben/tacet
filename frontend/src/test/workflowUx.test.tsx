@@ -279,6 +279,64 @@ describe("Wave 2 · 手动框选同文档多处传播 (仅此处 / 全文共 N �
     expect(getState().single!.hits).toHaveLength(n0 + 1);
   });
 
+  it("回归：⌘F 高亮拆分 .tx 节点后，选中高亮之后或高亮内部的文字仍使用相对整段的精确偏移量", () => {
+    go("s2");
+    act(() => {
+      store.update((d) => {
+        d.single!.pages[0]!.push({
+          k: "p",
+          segs: [{ t: "甲方星河科技，乙方客户王某留档" }],
+          at: { page: 0, para: 93, sec: "" },
+        });
+      });
+    });
+
+    // Activate ⌘F search for “星河” so the .tx span is split into: "甲方", <mark>星河</mark>, "科技，乙方客户王某留档"
+    key("f", { metaKey: true });
+    typeInto(".doc-find input", "星河");
+    const txSpan = $$("#docScroll .tx").find((e) => e.textContent === "甲方星河科技，乙方客户王某留档")!;
+    expect(txSpan).toBeTruthy();
+    expect(txSpan.querySelector("mark.find-hl")?.textContent).toBe("星河");
+
+    // 1. Select “王某” in the trailing text node AFTER <mark>
+    const trailingNode = txSpan.lastChild as Text;
+    expect(trailingNode.nodeType).toBe(3);
+    const tailIdx = trailingNode.data.indexOf("王某");
+    expect(tailIdx).toBeGreaterThan(0);
+    const r1 = document.createRange();
+    r1.setStart(trailingNode, tailIdx);
+    r1.setEnd(trailingNode, tailIdx + 2);
+    r1.getBoundingClientRect = () => new DOMRect(20, 20, 40, 16);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(r1);
+    act(() => { $("#docScroll")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+    expect($("#layer .typegrid")).toBeTruthy();
+    press("人名", "#layer .typegrid");
+
+    const addedHit = getState().single!.hits.at(-1)!;
+    expect(addedHit.text).toBe("王某");
+    // Verify the surrounding paragraph text is intact and NOT corrupted at offset 7..9 of the start of the string
+    const block = getState().single!.pages[0]!.at(-1)!;
+    const reconstructed = (block.segs ?? []).map((g) => (g.h != null ? `[${getState().single!.hits[g.h]!.text}]` : g.t)).join("");
+    expect(reconstructed).toBe("甲方星河科技，乙方客户[王某]留档");
+
+    // 2. Select “星河” INSIDE <mark class="find-hl">
+    const markText = txSpan.querySelector("mark.find-hl")!.firstChild as Text;
+    const r2 = document.createRange();
+    r2.setStart(markText, 0);
+    r2.setEnd(markText, 2);
+    r2.getBoundingClientRect = () => new DOMRect(20, 20, 40, 16);
+    sel.removeAllRanges();
+    sel.addRange(r2);
+    act(() => { $("#docScroll")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+    expect($("#layer .typegrid")).toBeTruthy();
+    press("公司名", "#layer .typegrid");
+    const block2 = getState().single!.pages[0]!.at(-1)!;
+    const reconstructed2 = (block2.segs ?? []).map((g) => (g.h != null ? `[${getState().single!.hits[g.h]!.text}]` : g.t)).join("");
+    expect(reconstructed2).toBe("甲方[星河]科技，乙方客户[王某]留档");
+  });
+
   it("选中全文仅出现 1 次的文本时不显示多处传播选择器", () => {
     go("s2");
     act(() => {
