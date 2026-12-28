@@ -20,7 +20,6 @@ import (
 	"github.com/jorben/tacet/internal/keys"
 	"github.com/jorben/tacet/internal/lifecycle"
 	"github.com/jorben/tacet/internal/publish"
-	"github.com/jorben/tacet/internal/query"
 	"github.com/jorben/tacet/internal/report"
 	"github.com/jorben/tacet/internal/retention"
 	"github.com/jorben/tacet/internal/review"
@@ -485,19 +484,15 @@ func (e *Engine) Files(ctx context.Context, batch string, offset, limit int) ([]
 	if err := e.syncProjection(ctx); err != nil {
 		return nil, err
 	}
-	var page []query.JobView
-	if err := e.ws.WithDB(func(*store.DB) error {
-		var err error
-		page, err = e.proj.Members(ctx, batch, offset-1, "", limit)
-		return err
-	}); err != nil {
-		return nil, err
-	}
 	var out []FileStatus
 	err := e.ws.Read(ctx, func(tx store.Tx) error {
 		run, err := getRun(tx, batch)
 		if err != nil {
 			return ErrNotFound
+		}
+		page, err := e.proj.MembersTx(tx, batch, offset-1, "", limit)
+		if err != nil {
+			return err
 		}
 		for _, v := range page {
 			state := jobs.State(v.State)
@@ -520,31 +515,27 @@ func (e *Engine) Status(ctx context.Context, batch string, limit int) (BatchStat
 	if err := e.syncProjection(ctx); err != nil {
 		return BatchStatus{}, err
 	}
+	st := BatchStatus{ID: batch, Counts: map[string]int{}}
+	var total int
 	var stateCounts map[string]int
-	var page []query.JobView
-	if err := e.ws.WithDB(func(*store.DB) error {
+	var statuses []verdict.Status
+	err := e.ws.Read(ctx, func(tx store.Tx) error {
 		var err error
-		if stateCounts, err = e.proj.Counts(ctx, batch); err != nil {
+		if stateCounts, err = e.proj.CountsTx(tx, batch); err != nil {
 			return err
 		}
-		if len(stateCounts) == 0 {
-			return nil
+		for _, n := range stateCounts {
+			total += n
 		}
-		page, err = e.proj.Members(ctx, batch, -1, "", limit)
-		return err
-	}); err != nil {
-		return BatchStatus{}, err
-	}
-	total := 0
-	for _, n := range stateCounts {
-		total += n
-	}
-	if total == 0 {
-		return BatchStatus{}, ErrNotFound
-	}
-	st := BatchStatus{ID: batch, Total: total, Counts: map[string]int{}}
-	statuses := make([]verdict.Status, 0, total)
-	err := e.ws.Read(ctx, func(tx store.Tx) error {
+		if total == 0 {
+			return ErrNotFound
+		}
+		page, err := e.proj.MembersTx(tx, batch, -1, "", limit)
+		if err != nil {
+			return err
+		}
+		st.Total = total
+		statuses = make([]verdict.Status, 0, total)
 		run, _ := getRun(tx, batch)
 		st.Kind = run.Kind
 		st.Authorized = run.Grant

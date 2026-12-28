@@ -90,3 +90,96 @@ func TestProjectionOffsetAndKeysetPaginationOnEncryptedWAL(t *testing.T) {
 		t.Fatalf("keyset after j0: %+v %v", pk, err)
 	}
 }
+
+// TestProjectionTxReadsConsistentSnapshotDuringConcurrentPump proves that
+// CountsTx and MembersTx inside a single read-only WAL transaction observe one
+// coherent snapshot even while a concurrent Pump commits a state transition.
+func TestProjectionTxReadsConsistentSnapshotDuringConcurrentPump(t *testing.T) {
+	ctx := context.Background()
+	key := make([]byte, store.KeyLen)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "proj_snap.db")
+	raw, err := store.OpenEncrypted(ctx, dbPath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := store.NewRegistry(Module())
+	if err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, raw, reg, nil)
+	if err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	ro, err := store.OpenEncryptedReadOnly(ctx, dbPath, key)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.SetReader(ro)
+	defer db.Close()
+
+	views := stubJobs{
+		"j0": {ID: "j0", Batch: "b1", State: "preflighting", Version: 1, Ordinal: 0},
+		"j1": {ID: "j1", Batch: "b1", State: "completed", Version: 1, Ordinal: 1},
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range views {
+		tx.Emit(store.Event{Type: "JobStateChanged", Subject: kernel.ArtifactRef{Kind: "job", ID: v.ID, Version: v.Version}})
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	proj := NewProjection(db, views)
+	if _, err := proj.Pump(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open one read-only WAL snapshot and read CountsTx first (locks the snapshot).
+	rtx, err := db.BeginReadOnly(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rtx.Rollback()
+
+	cBefore, err := proj.CountsTx(rtx, "b1")
+	if err != nil || cBefore["preflighting"] != 1 || cBefore["completed"] != 1 {
+		t.Fatalf("initial CountsTx: %v %v", cBefore, err)
+	}
+
+	// Concurrently transition j0 -> completed and pump the projection on the writer.
+	views["j0"] = JobView{ID: "j0", Batch: "b1", State: "completed", Version: 2, Ordinal: 0}
+	wtx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtx.Emit(store.Event{Type: "JobStateChanged", Subject: kernel.ArtifactRef{Kind: "job", ID: "j0", Version: 2}})
+	if err := wtx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := proj.Pump(ctx, 100); err != nil || n != 1 {
+		t.Fatalf("concurrent Pump: n=%d err=%v", n, err)
+	}
+
+	// Inside the same read-only transaction, MembersTx MUST still agree with cBefore (no skew).
+	members, err := proj.MembersTx(rtx, "b1", -1, "", 10)
+	if err != nil || len(members) != 2 {
+		t.Fatalf("MembersTx in held snapshot: %+v %v", members, err)
+	}
+	if members[0].ID != "j0" || members[0].State != "preflighting" {
+		t.Fatalf("snapshot skew: CountsTx saw preflighting=1, MembersTx saw %+v", members[0])
+	}
+
+	// A new read outside rtx observes the pumped state (completed=2).
+	cAfter, err := proj.Counts(ctx, "b1")
+	if err != nil || cAfter["completed"] != 2 || cAfter["preflighting"] != 0 {
+		t.Fatalf("fresh Counts after Pump: %v %v", cAfter, err)
+	}
+}

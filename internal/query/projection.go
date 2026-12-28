@@ -99,11 +99,24 @@ func (p *Projection) Members(ctx context.Context, batch string, afterOrdinal int
 		return nil, err
 	}
 	defer tx.Rollback()
+	return p.MembersTx(tx, batch, afterOrdinal, afterID, limit)
+}
+
+// MembersTx is Members inside an existing read-only or read-write transaction so
+// callers can combine projection pages with CountsTx and other reads in one snapshot.
+func (p *Projection) MembersTx(tx store.Tx, batch string, afterOrdinal int, afterID string, limit int) ([]JobView, error) {
+	if batch == "" || afterOrdinal < -1 || limit <= 0 || limit > 200 {
+		return nil, ErrProjection
+	}
+	t, err := store.InTransaction(tx)
+	if err != nil {
+		return nil, err
+	}
 	var rows *sql.Rows
 	if afterID == "" {
-		rows, err = tx.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND ordinal>? ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, limit)
+		rows, err = t.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND ordinal>? ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, limit)
 	} else {
-		rows, err = tx.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND (ordinal>? OR (ordinal=? AND id>?)) ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, afterOrdinal, afterID, limit)
+		rows, err = t.Query(`SELECT id,batch,state,version,ordinal FROM query_job WHERE batch=? AND (ordinal>? OR (ordinal=? AND id>?)) ORDER BY ordinal,id LIMIT ?`, batch, afterOrdinal, afterOrdinal, afterID, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -128,7 +141,17 @@ func (p *Projection) Counts(ctx context.Context, batch string) (map[string]int, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query("SELECT state,members FROM query_count WHERE batch=? AND members>0 ORDER BY state", batch)
+	return p.CountsTx(tx, batch)
+}
+
+// CountsTx is Counts inside an existing transaction so callers can read counts
+// and member rows from one consistent WAL snapshot.
+func (p *Projection) CountsTx(tx store.Tx, batch string) (map[string]int, error) {
+	t, err := store.InTransaction(tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := t.Query("SELECT state,members FROM query_count WHERE batch=? AND members>0 ORDER BY state", batch)
 	if err != nil {
 		return nil, err
 	}
