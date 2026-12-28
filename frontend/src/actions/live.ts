@@ -734,6 +734,92 @@ export async function addLiveManual(type: CategoryId, sel: ManualSelection): Pro
   }
 }
 
+/** Multiple selections across the document become redacted candidates in the kernel; the document is then read once. */
+export async function addLiveManualBatch(type: CategoryId, selections: ManualSelection[]): Promise<number> {
+  const e = liveEngine()!;
+  const s = getState().single;
+  if (!s?.live || !selections.length) return 0;
+  const spans: { seq: number; start: number; end: number }[] = [];
+  for (const sel of selections) {
+    const [pi, bi, si] = sel.k.split(".").map(Number) as [number, number, number];
+    const block = s.pages[pi]?.[bi];
+    const seq = s.live.seqOf[pi]?.[bi];
+    if (!block || seq == null) continue;
+    const [start, end] = unitOffsets(block, s.hits, si, sel.st, sel.en);
+    spans.push({ seq, start, end });
+  }
+  if (!spans.length) return 0;
+  const { job } = s.live;
+  const runId = s.runId;
+  const findings: number[] = [];
+  try {
+    await decisionsSettled(job);
+    for (const sp of spans) {
+      findings.push(await e.addManual(job, sp.seq, sp.start, sp.end, type));
+    }
+    const { units, truncated } = await loadUnits(job);
+    const unsaved = unsavedDecisions(job);
+    store.update((d) => {
+      const x = d.single;
+      if (!x || x.runId !== runId) return;
+      const doc = buildLiveDocument(unsaved ? withDecisions(units, unsaved) : units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
+      Object.assign(x, { pages: doc.pages, hits: doc.hits });
+      x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated };
+      d.undo.push({ hits: plain(x.hits), pages: plain(x.pages), imgs: plain(x.imgs), catAct: plain(x.catAct), manuals: findings });
+      if (d.undo.length > 50) d.undo.shift();
+    });
+    return findings.length;
+  } catch (err) {
+    if (findings.length) {
+      // Partial additions already landed in the kernel: reload document so screen stays truthful.
+      try {
+        const { units, truncated } = await loadUnits(job);
+        const unsaved = unsavedDecisions(job);
+        store.update((d) => {
+          const x = d.single;
+          if (!x || x.runId !== runId) return;
+          const doc = buildLiveDocument(unsaved ? withDecisions(units, unsaved) : units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
+          Object.assign(x, { pages: doc.pages, hits: doc.hits });
+          x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated };
+          d.undo.push({ hits: plain(x.hits), pages: plain(x.pages), imgs: plain(x.imgs), catAct: plain(x.catAct), manuals: findings });
+          if (d.undo.length > 50) d.undo.shift();
+        });
+      } catch { /* error below tells the user */ }
+    }
+    toast(errorText(err));
+    return 0;
+  }
+}
+
+/** Undo of a multi-occurrence manual redaction: withdraws all added findings from the kernel and reloads once. */
+export async function withdrawLiveManuals(findings: number[]): Promise<boolean> {
+  const e = liveEngine();
+  const s = getState().single;
+  if (!e || !s?.live || !findings.length) return false;
+  const { job } = s.live;
+  const runId = s.runId;
+  try {
+    await decisionsSettled(job);
+    for (let i = findings.length - 1; i >= 0; i--) {
+      await e.withdrawManual(job, findings[i]!);
+    }
+    const { units, truncated } = await loadUnits(job);
+    const unsaved = unsavedDecisions(job);
+    store.update((d) => {
+      const x = d.single;
+      if (!x || x.runId !== runId) return;
+      const doc = buildLiveDocument(unsaved ? withDecisions(units, unsaved) : units, x.ext, { findingOf: plain(x.live!.findingOf), hits: plain(x.hits) });
+      Object.assign(x, { pages: doc.pages, hits: doc.hits });
+      x.live = { ...x.live!, findingOf: doc.findingOf, seqOf: doc.seqOf, undecided: doc.undecided, truncated };
+      d.undo.pop();
+    });
+    return true;
+  } catch (err) {
+    toast(errorText(err));
+    return false;
+  }
+}
+
 /** Undo of a manual redaction: the kernel takes the selection back and the document is read again. The undo entry
  *  is popped only once the kernel agreed. */
 export async function withdrawLiveManual(finding: number): Promise<boolean> {

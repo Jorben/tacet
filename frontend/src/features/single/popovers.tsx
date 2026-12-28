@@ -1,7 +1,8 @@
+import { useEffect, useState } from "react";
 import { addManualRedaction, setHitState, setSameAll } from "../../actions/single";
 import { categoryName, manualCategories } from "../../domain/categories";
 import { locAt } from "../../domain/format";
-import { sameValueHits, type ManualSelection } from "../../domain/single";
+import { findManualOccurrences, sameValueHits, type ManualSelection } from "../../domain/single";
 import { useAppState } from "../../store";
 import { Segmented, Swatch } from "../../ui";
 
@@ -41,7 +42,7 @@ export function HitPopover({ hitId }: { hitId: number }) {
 
 export function KeyboardHelp() {
   const keys: [string, string][] = [
-    ["J / ↓", "下一处"], ["K / ↑", "上一处"], ["X", "保留 / 涂抹"], ["E", "原文 / 效果"], ["C", "左右对比"], ["⌘ Z", "撤销"], ["⌘ ↩", "导出"],
+    ["J / ↓", "下一处"], ["K / ↑", "上一处"], ["X", "保留 / 涂抹"], ["E", "原文 / 效果"], ["C", "左右对比"], ["⌘ F", "文档内查找"], ["⌘ Z", "撤销"], ["⌘ ↩", "导出"],
   ];
   return (
     <div className="keys">
@@ -60,21 +61,42 @@ function KeyRow({ keys, what }: { keys: string; what: string }) {
   );
 }
 
-/** Offered after selecting text in the document: which kind of information it is. */
+/** Offered after selecting text in the document: scope (when repeated) and which kind of information it is. */
 export function SelectionPicker({ selection }: { selection: ManualSelection }) {
-  const { text } = selection;
+  const { text, k, st, en } = selection;
+  const single = useAppState((s) => s.single);
   const choices = manualCategories(useAppState((s) => s.categories));
+  const [scope, setScope] = useState<"one" | "all">("one");
+  useEffect(() => {
+    setScope("one");
+  }, [k, st, en, text]);
+
+  const count = single ? findManualOccurrences(single, selection).length : (selection.count ?? 1);
   return (
-    <>
+    <div className="sel-pop">
       <div className="mh">涂抹「{text.length > 14 ? text.slice(0, 14) + "…" : text}」</div>
+      {count > 1 && (
+        <div className="sel-scope">
+          <Segmented
+            full
+            label="涂抹范围"
+            value={scope}
+            onChange={setScope}
+            options={[
+              { value: "one", label: "仅此处" },
+              { value: "all", label: `全文共 ${count} 处全部涂抹` },
+            ]}
+          />
+        </div>
+      )}
       <div className="typegrid">
         {choices.map((c) => (
-          <button key={c.id} type="button" onClick={() => addManualRedaction(c.id, selection)}>
+          <button key={c.id} type="button" onClick={() => addManualRedaction(c.id, selection, scope === "all")}>
             <Swatch category={c.id} />
             {c.name}
           </button>
         ))}
       </div>
-    </>
+    </div>
   );
 }

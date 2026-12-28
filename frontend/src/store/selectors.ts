@@ -108,3 +108,26 @@ export function documentBusy(s: AppState): boolean {
 export function pendingBatchDot(s: AppState): boolean {
   return !!s.batch && s.view !== "batch" && batchStatus(s.batch)[0] === "warn";
 }
+
+/** Whether a task entry represents an active/pending task (running, awaiting review, paused, locked, blocked, or draft). */
+export function isActiveTask(h: HistoryEntry): boolean {
+  return !!h.park || h.st === "run" || h.st === "warn" || h.st === "keep" || (h.live === "batch" && h.st === "idle");
+}
+
+/** Active/pending tasks (on-screen and parked/shelved), separated from archived history. */
+export function activeTasks(s: Pick<AppState, "batch" | "single" | "behind" | "history">): HistoryEntry[] {
+  const single = screenSingle(s);
+  return liveHistory(s)
+    .filter(isActiveTask)
+    .map((h) => {
+      if (h.id === LIVE_SINGLE_ID && single?.live?.locked) {
+        return { ...h, st: "warn", stl: "需要密码" };
+      }
+      return h;
+    });
+}
+
+/** Archived/completed/stopped history entries (never active or parked). */
+export function archivedHistory(s: Pick<AppState, "batch" | "single" | "behind" | "history">): HistoryEntry[] {
+  return liveHistory(s).filter((h) => !isActiveTask(h));
+}
