@@ -288,10 +288,15 @@ def handlers(opener: Opener) -> dict:
             raise TaskError('FORMAT_UNSUPPORTED')
         return adapter
 
+    schema_cache: dict[tuple[str, ...], Schemas] = {}
+
     def schemas_for(*defs):
-        s = Schemas()
-        for d in defs:
-            s.compile('format.schema.json', d)
+        s = schema_cache.get(defs)
+        if s is None:
+            s = Schemas()
+            for d in defs:
+                s.compile('format.schema.json', d)
+            schema_cache[defs] = s
         return s
 
     def probe_handler(task, params):
