@@ -1,78 +1,43 @@
-// Narrow optional interfaces for Wave 2 engine APIs (p2-app-apis) so UI features stay
-// decoupled from `services/types.ts` and work seamlessly in both browser/demo mode and desktop live mode.
+// Canonical helpers and narrow runtime normalizers for Wave 2 engine APIs.
+// All data types come directly from `services/types.ts` (matching internal/app/core.go + Wails bindings)
+// so desktop live mode cannot silently drift on field names or types.
 import { liveEngine } from "../../actions/live";
 import { categoryPlaceholder, type CategoryInfo } from "../../domain/categories";
 import { treatmentOf } from "../../domain/single";
 import type { Single } from "../../domain/types";
-import type { EngineService } from "../../services/types";
+import type {
+  EngineBatchGroupDecisionResult,
+  EngineBatchValueGroup,
+  EngineNetEvent,
+  EngineOutputPreview,
+  EngineQuickTextHit,
+  EngineQuickTextResult,
+  EngineSecurityInfo,
+  EngineService,
+} from "../../services/types";
 
-export interface NetEvent {
-  host: string;
-  purpose: string;
-  timestamp?: string | number;
-  status?: string;
-}
+export type {
+  EngineBatchGroupDecisionResult,
+  EngineBatchValueGroup,
+  EngineNetEvent,
+  EngineOutputPreview,
+  EngineQuickTextHit,
+  EngineQuickTextResult,
+  EngineSecurityInfo,
+};
 
-export interface EngineSecurityInfo {
-  outboundCount: number;
-  recentConnections?: NetEvent[] | null;
-  workspaceEncrypted: boolean;
-  keychainProtected: boolean;
-  sandboxSupported: boolean;
-  sandboxStatus: string;
-  offlineMode: boolean;
-}
+export type NetEvent = EngineNetEvent;
+export type EngineDecideBatchGroupResult = EngineBatchGroupDecisionResult;
 
-export interface EngineBatchValueGroup {
-  key: string;
-  category: string;
-  sample: string;
-  count: number;
-  files: number;
-  pending: number;
-  decision: "redact" | "keep" | "mixed" | string;
-  jobIds?: string[] | null;
-}
+export type ExtendedEngineService = Pick<
+  EngineService,
+  "securityInfo" | "batchGroups" | "decideBatchGroup" | "redactText" | "outputPreview"
+>;
 
-export interface EngineDecideBatchGroupResult {
-  applied?: number;
-  skipped?: number;
-}
+export type ExtEngine = Omit<EngineService, keyof ExtendedEngineService> & Partial<ExtendedEngineService>;
 
-export interface EngineQuickTextHit {
-  start: number;
-  end: number;
-  category: string;
-  text?: string;
-  replacement?: string;
-  action?: string;
-}
-
-export interface EngineQuickTextResult {
-  redactedText: string;
-  findings?: EngineQuickTextHit[] | null;
-  presetName?: string;
-}
-
-export interface EngineOutputPreview {
-  text?: string;
-  format?: string;
-  truncated?: boolean;
-  bytes?: number;
-  outputName?: string;
-  digest?: string;
-}
-
-export interface ExtendedEngineService {
-  securityInfo?: () => Promise<EngineSecurityInfo>;
-  batchGroups?: (batch: string) => Promise<EngineBatchValueGroup[]>;
-  decideBatchGroup?: (batch: string, groupKey: string, keep: boolean) => Promise<EngineDecideBatchGroupResult | void>;
-  redactText?: (text: string, preset: string) => Promise<EngineQuickTextResult>;
-  outputPreview?: (job: string) => Promise<EngineOutputPreview>;
-}
-
-export function extEngine(): (EngineService & Partial<ExtendedEngineService>) | undefined {
-  return liveEngine() as (EngineService & Partial<ExtendedEngineService>) | undefined;
+export function extEngine(): ExtEngine | undefined {
+  return liveEngine();
 }
 
 type AnyRecord = Record<string, unknown>;
@@ -101,14 +66,14 @@ function pickBool(o: AnyRecord, fallback: boolean, ...keys: string[]): boolean {
 export function normalizeSecurityInfo(raw: unknown): EngineSecurityInfo {
   const o = (raw && typeof raw === "object" ? raw : {}) as AnyRecord;
   const connsRaw = (o.recentConnections ?? o.recent_connections ?? o.RecentConnections) as unknown;
-  const recentConnections: NetEvent[] = Array.isArray(connsRaw)
+  const recentConnections: EngineNetEvent[] = Array.isArray(connsRaw)
     ? connsRaw
         .filter((x): x is AnyRecord => !!x && typeof x === "object")
         .map((x) => ({
           host: pickStr(x, "host", "Host"),
           purpose: pickStr(x, "purpose", "Purpose"),
-          timestamp: (x.timestamp ?? x.Timestamp) as string | number | undefined,
-          status: pickStr(x, "status", "Status") || undefined,
+          timestamp: pickNum(x, 0, "timestamp", "Timestamp"),
+          status: pickStr(x, "status", "Status"),
         }))
     : [];
   return {
@@ -122,6 +87,11 @@ export function normalizeSecurityInfo(raw: unknown): EngineSecurityInfo {
   };
 }
 
+function normalizeGroupDecision(v: string): EngineBatchValueGroup["decision"] {
+  if (v === "keep" || v === "mixed" || v === "redact") return v;
+  return "redact";
+}
+
 export function normalizeBatchGroup(raw: unknown): EngineBatchValueGroup {
   const o = (raw && typeof raw === "object" ? raw : {}) as AnyRecord;
   const idsRaw = (o.jobIds ?? o.job_ids ?? o.JobIDs) as unknown;
@@ -132,7 +102,7 @@ export function normalizeBatchGroup(raw: unknown): EngineBatchValueGroup {
     count: pickNum(o, 0, "count", "Count"),
     files: pickNum(o, 0, "files", "Files"),
     pending: pickNum(o, 0, "pending", "Pending"),
-    decision: pickStr(o, "decision", "Decision") || "redact",
+    decision: normalizeGroupDecision(pickStr(o, "decision", "Decision")),
     jobIds: Array.isArray(idsRaw) ? idsRaw.map(String) : [],
   };
 }
@@ -147,27 +117,30 @@ export function normalizeQuickTextResult(raw: unknown): EngineQuickTextResult {
           start: pickNum(x, 0, "start", "Start"),
           end: pickNum(x, 0, "end", "End"),
           category: pickStr(x, "category", "Category") || "other",
-          text: pickStr(x, "text", "Text") || undefined,
-          replacement: pickStr(x, "replacement", "Replacement") || undefined,
-          action: pickStr(x, "action", "Action") || undefined,
+          text: pickStr(x, "text", "Text"),
+          replacement: pickStr(x, "replacement", "Replacement"),
+          action: pickStr(x, "action", "Action"),
         }))
     : [];
   return {
     redactedText: pickStr(o, "redactedText", "redacted_text", "RedactedText"),
     findings,
-    presetName: pickStr(o, "presetName", "preset_name", "PresetName") || undefined,
+    presetName: pickStr(o, "presetName", "preset_name", "PresetName"),
   };
 }
 
 export function normalizeOutputPreview(raw: unknown): EngineOutputPreview {
   const o = (raw && typeof raw === "object" ? raw : {}) as AnyRecord;
+  const text = pickStr(o, "text", "Text", "content", "Content");
   return {
-    text: pickStr(o, "text", "Text", "content", "Content"),
-    format: pickStr(o, "format", "Format") || undefined,
+    job: pickStr(o, "job", "Job"),
+    outputName: pickStr(o, "outputName", "output_name", "OutputName"),
+    format: pickStr(o, "format", "Format"),
+    text,
     truncated: pickBool(o, false, "truncated", "Truncated"),
-    bytes: typeof (o.bytes ?? o.Bytes) === "number" ? ((o.bytes ?? o.Bytes) as number) : undefined,
-    outputName: pickStr(o, "outputName", "output_name", "OutputName") || undefined,
-    digest: pickStr(o, "digest", "Digest") || undefined,
+    bytes: pickNum(o, 0, "bytes", "Bytes"),
+    digest: pickStr(o, "digest", "Digest"),
+    previewable: pickBool(o, Boolean(text), "previewable", "Previewable"),
   };
 }
 

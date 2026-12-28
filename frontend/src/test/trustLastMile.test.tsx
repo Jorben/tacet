@@ -41,7 +41,7 @@ afterEach(() => {
 function installExtendedEngine(ext: Partial<ExtendedEngineService>): FakeEngine {
   const fake = new FakeEngine();
   Object.assign(fake, ext);
-  setService({ ...baseService, engine: fake });
+  setService({ ...baseService, engine: fake as unknown as TacetService["engine"] });
   return fake;
 }
 
@@ -81,7 +81,7 @@ describe("本地安全保障弹层（TitleBar + SecurityPopover）", () => {
     const info: EngineSecurityInfo = {
       outboundCount: 2,
       recentConnections: [
-        { host: "huggingface.co", purpose: "模型下载", status: "已校验", timestamp: "12:00:01" },
+        { host: "huggingface.co", purpose: "模型下载", status: "已校验", timestamp: 1735392001 },
       ],
       workspaceEncrypted: true,
       keychainProtected: false,
@@ -206,13 +206,14 @@ describe("首页 ⌘V 粘贴文本快速脱敏（HomePage + QuickTextModal）", 
     expect($("[data-modal=quick-text]")).toBeNull();
   });
 
-  it("真实引擎 redactText() 可用时调用内核识别并支持逐项覆盖", async () => {
+  it("真实引擎 redactText() 可用时调用内核识别并支持逐项覆盖（含 placeholder / delete / keep 动作）", async () => {
     const result: EngineQuickTextResult = {
-      redactedText: "客户 [机构] 手机 [手机号]",
+      redactedText: "客户  手机 [手机号] 备注 内部",
       presetName: "办公外发",
       findings: [
-        { start: 3, end: 11, category: "organization", text: "星河科技有限公司", replacement: "[机构]", action: "ph" },
-        { start: 15, end: 26, category: "phone", text: "13812345678", replacement: "[手机号]", action: "ph" },
+        { start: 3, end: 11, category: "organization", text: "星河科技有限公司", replacement: "", action: "delete" },
+        { start: 15, end: 26, category: "phone", text: "13812345678", replacement: "[手机号]", action: "placeholder" },
+        { start: 30, end: 32, category: "other", text: "内部", replacement: "内部", action: "keep" },
       ],
     };
     const redactText = vi.fn(async () => result);
@@ -220,14 +221,22 @@ describe("首页 ⌘V 粘贴文本快速脱敏（HomePage + QuickTextModal）", 
     go("home");
 
     press("粘贴文本快速脱敏");
-    typeInto("#qtInput", "客户 星河科技有限公司 手机 13812345678");
+    typeInto("#qtInput", "客户 星河科技有限公司 手机 13812345678 备注 内部");
     await waitFor(() => expect(redactText).toHaveBeenCalled());
-    await waitFor(() => expect($("[data-qt=output]")!.textContent).toBe("客户 [机构] 手机 [手机号]"));
+    await waitFor(() => expect($("[data-qt=output]")!.textContent).toBe("客户  手机 [手机号] 备注 内部"));
 
-    // Toggle organization to keep -> output updates without calling disk or leaving stale redaction
+    // Policy "keep" findings must not appear as active redaction toggles
+    expect($$(".qt-toggle").find((b) => b.getAttribute("aria-label")?.includes("内部"))).toBeUndefined();
+
+    // Toggle phone to keep -> deleted organization MUST stay deleted (""), never overwritten by fallback mask
+    const phoneToggle = $$(".qt-toggle").find((b) => b.getAttribute("aria-label")?.includes("13812345678"))!;
+    click(phoneToggle);
+    expect($("[data-qt=output]")!.textContent).toBe("客户  手机 13812345678 备注 内部");
+
+    // Toggle organization to keep -> restores organization text cleanly
     const orgToggle = $$(".qt-toggle").find((b) => b.getAttribute("aria-label")?.includes("星河科技有限公司"))!;
     click(orgToggle);
-    expect($("[data-qt=output]")!.textContent).toBe("客户 星河科技有限公司 手机 [手机号]");
+    expect($("[data-qt=output]")!.textContent).toBe("客户 星河科技有限公司 手机 13812345678 备注 内部");
 
     key("Escape");
   });
@@ -267,11 +276,14 @@ describe("单份完成页与批次结果页最后一公里（SingleDone + Result
 
   it("真实引擎 outputPreview(job) 可用时，复制与预览均读取内核已验证输出", async () => {
     const preview: EngineOutputPreview = {
+      job: "j1",
+      outputName: "说明_已脱敏.md",
       text: "验证后成品：电话 [手机号]，邮箱 [邮箱]",
       format: "md",
       truncated: true,
       bytes: 128,
       digest: "abcdef1234567890abcdef",
+      previewable: true,
     };
     const outputPreview = vi.fn(async () => preview);
     installExtendedEngine({ outputPreview });
@@ -307,8 +319,17 @@ describe("单份完成页与批次结果页最后一公里（SingleDone + Result
     expect($("[data-modal=output-preview]")).toBeNull();
   });
 
-  it("真实引擎 outputPreview(job) 返回空文本时，不回退复制未验证的本地重构内容", async () => {
-    const outputPreview = vi.fn(async () => ({ text: "", format: "txt", truncated: false }));
+  it("真实引擎 outputPreview(job) 返回空文本或 previewable=false 时，不回退复制未验证的本地重构内容", async () => {
+    const outputPreview = vi.fn(async (): Promise<EngineOutputPreview> => ({
+      job: "j-empty",
+      outputName: "记录_已脱敏.txt",
+      text: "",
+      format: "txt",
+      truncated: false,
+      bytes: 0,
+      digest: "sha256:000",
+      previewable: false,
+    }));
     installExtendedEngine({ outputPreview });
     go("s2");
     act(() => {
@@ -408,7 +429,7 @@ describe("批次按相同敏感词批量处理（TodoTab + ReviewPage + BatchVal
         releaseDecide = r;
       });
       groups = groups.map((g) => (g.key === keyStr ? { ...g, decision: keep ? "keep" : "redact", pending: 0 } : g));
-      return { applied: 15, skipped: 3 };
+      return { applied: 15, appliedFindings: 30, skipped: 3 };
     });
 
     installExtendedEngine({ batchGroups, decideBatchGroup });
@@ -446,7 +467,7 @@ describe("批次按相同敏感词批量处理（TodoTab + ReviewPage + BatchVal
   });
 
   it("真实批次在引擎未提供 batchGroups 时，绝不泄露演示分组（如星河科技有限公司）", () => {
-    installExtendedEngine({});
+    installExtendedEngine({ batchGroups: undefined });
     go("b2");
     act(() => {
       store.update((d) => {

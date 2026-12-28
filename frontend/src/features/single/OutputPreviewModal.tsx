@@ -54,7 +54,7 @@ export function OutputPreviewModal({ open, single, onClose }: OutputPreviewModal
         .then((raw) => {
           if (!alive) return;
           const p: EngineOutputPreview = normalizeOutputPreview(raw);
-          if (p.text) {
+          if (p.previewable && p.text) {
             setState({
               kind: "ready",
               text: p.text,

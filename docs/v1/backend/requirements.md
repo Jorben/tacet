@@ -195,6 +195,7 @@
 | lifecycle | internal/lifecycle |
 | lineage | internal/lineage |
 | models | internal/models |
+| nativefmt | internal/nativefmt |
 | netgate | internal/netgate |
 | plan | internal/plan |
 | platform | internal/platform |

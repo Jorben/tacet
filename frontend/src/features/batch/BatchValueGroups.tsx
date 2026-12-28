@@ -9,8 +9,8 @@ import { Button, Empty, Icon, Pill, Swatch } from "../../ui";
 import {
   extEngine,
   normalizeBatchGroup,
+  type EngineBatchGroupDecisionResult,
   type EngineBatchValueGroup,
-  type EngineDecideBatchGroupResult,
 } from "../shared/extEngine";
 
 interface BatchValueGroupsProps {
@@ -122,7 +122,7 @@ export function BatchValueGroups({ batch, compact = false, maxInitial }: BatchVa
       if (!liveBatchId || !ext?.decideBatchGroup) return;
       setBusyKey(group.key);
       try {
-        const res = (await ext.decideBatchGroup(liveBatchId, group.key, keep)) as EngineDecideBatchGroupResult | void;
+        const res: EngineBatchGroupDecisionResult = await ext.decideBatchGroup(liveBatchId, group.key, keep);
         // Confirm from kernel before claiming success on screen.
         if (ext.batchGroups) {
           try {
