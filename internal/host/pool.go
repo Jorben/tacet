@@ -166,10 +166,12 @@ type Pool struct {
 	evictions atomic.Uint64
 	rotations atomic.Uint64
 
-	wg         sync.WaitGroup // tracks background terminations & in-flight spawns
-	stopReaper chan struct{}
-	reaperDone chan struct{}
-	closeOnce  sync.Once
+	wg          sync.WaitGroup // tracks background terminations & in-flight spawns
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	stopReaper  chan struct{}
+	reaperDone  chan struct{}
+	closeOnce   sync.Once
 }
 
 // NewPool creates a bounded WorkerPool. Call Close before discarding the pool
@@ -196,13 +198,16 @@ func NewPool(cfg PoolConfig) *Pool {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	p := &Pool{
-		cfg:    cfg,
-		perKey: make(map[PoolKey]int),
-		idle:   make(map[PoolKey][]*poolEntry),
-		live:   make(map[*poolEntry]struct{}),
-		keyGen: make(map[PoolKey]uint64),
-		notify: make(chan struct{}),
+		cfg:         cfg,
+		perKey:      make(map[PoolKey]int),
+		idle:        make(map[PoolKey][]*poolEntry),
+		live:        make(map[*poolEntry]struct{}),
+		keyGen:      make(map[PoolKey]uint64),
+		notify:      make(chan struct{}),
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 	}
 	if cfg.IdleTTL > 0 {
 		p.stopReaper = make(chan struct{})
@@ -483,9 +488,14 @@ func (p *Pool) Acquire(ctx context.Context, key PoolKey, spec WorkerSpec) (*Leas
 
 func (p *Pool) finishSpawn(ctx context.Context, key PoolKey, spec WorkerSpec, spawnGen uint64) (*Lease, error) {
 	defer p.wg.Done()
-	pw, err := p.cfg.Start(ctx, key, spec)
+	spawnCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.closeCtx, cancel)
+	pw, err := p.cfg.Start(spawnCtx, key, spec)
+	stop()
+	cancel()
 	if err != nil {
 		p.mu.Lock()
+		closed := p.closed
 		p.spawning--
 		p.total--
 		if n := p.perKey[key] - 1; n <= 0 {
@@ -495,6 +505,9 @@ func (p *Pool) finishSpawn(ctx context.Context, key PoolKey, spec WorkerSpec, sp
 		}
 		p.broadcastLocked()
 		p.mu.Unlock()
+		if closed && ctx.Err() == nil {
+			return nil, ErrPoolClosed
+		}
 		return nil, err
 	}
 	entry := &poolEntry{
@@ -618,6 +631,7 @@ func (p *Pool) Close(grace time.Duration) error {
 		grace = p.cfg.TerminateGrace
 	}
 	p.closeOnce.Do(func() {
+		p.closeCancel()
 		if p.stopReaper != nil {
 			close(p.stopReaper)
 		}

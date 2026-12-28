@@ -29,9 +29,11 @@ type ResourceProxy struct {
 
 	mu       sync.RWMutex
 	bindings map[uint32]ProxyBinding
+	started  bool
 	closed   bool
 
 	closeOnce sync.Once
+	doneOnce  sync.Once
 	done      chan struct{}
 }
 
@@ -123,8 +125,15 @@ func (p *ResourceProxy) ReleaseChildEnds() {
 }
 
 // StartLoop spawns the background goroutine serving resource I/O requests until
-// the worker exits or Close is called.
+// the worker exits or Close is called. Calling StartLoop after Close is a no-op.
 func (p *ResourceProxy) StartLoop() {
+	p.mu.Lock()
+	if p.closed || p.started {
+		p.mu.Unlock()
+		return
+	}
+	p.started = true
+	p.mu.Unlock()
 	go p.serve()
 }
 
@@ -168,28 +177,33 @@ func (p *ResourceProxy) Bind(bindings ...ProxyBinding) (func(), error) {
 	return unbind, nil
 }
 
-// Close shuts down the proxy pipes, clears all bindings, and waits for the
-// server loop (if started) to exit. Safe to call multiple times.
+// Close shuts down the proxy pipes, clears all bindings, and unblocks Wait
+// even if StartLoop was never called. Safe to call multiple times.
 func (p *ResourceProxy) Close() error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
 		p.closed = true
+		notStarted := !p.started
 		clear(p.bindings)
 		p.mu.Unlock()
 		p.ReleaseChildEnds()
 		_ = p.reqR.Close()
 		_ = p.respW.Close()
+		if notStarted {
+			p.doneOnce.Do(func() { close(p.done) })
+		}
 	})
 	return nil
 }
 
-// Wait blocks until the server loop has exited (only call after StartLoop + Close).
+// Wait blocks until the server loop has exited (or returns immediately if
+// Close was called before StartLoop).
 func (p *ResourceProxy) Wait() {
 	<-p.done
 }
 
 func (p *ResourceProxy) serve() {
-	defer close(p.done)
+	defer p.doneOnce.Do(func() { close(p.done) })
 	var hdr [proxyReqHeaderSize]byte
 	for {
 		if _, err := io.ReadFull(p.reqR, hdr[:]); err != nil {

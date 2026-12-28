@@ -591,3 +591,57 @@ func TestInProcessSessionMatchesProtocolSchemas(t *testing.T) {
 		t.Fatalf("validate session: out=%+v reopened=%v err=%v", out, reopened, err)
 	}
 }
+
+func TestInProcessSessionSequentialCallsNoCreditRace(t *testing.T) {
+	dir := t.TempDir()
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	p := filepath.Join(dir, "seq.res")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := store.NewResourceWriter(f, key, "seq", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = rw.Write([]byte("line1\nline2\nline3\n"))
+	_ = rw.Close()
+	f.Close()
+	rf, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rf.Close()
+
+	ctx := t.Context()
+	sess, closeSess, err := NewSession(ctx, TextDriver(), []*os.File{rf}, 19)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSess()
+
+	inRef := map[string]any{"ref": "r1", "mode": "read", "handle": 3, "version": 1,
+		"encryption": map[string]any{"version": 1, "resource_id": "seq", "key_hex": hex.EncodeToString(key)}}
+
+	// Back-to-back sequential multi-item extract streams on one session must
+	// never clobber creditCh / taskCancel between consecutive calls.
+	for i := 0; i < 40; i++ {
+		units := 0
+		out, err := sess.Stream(ctx, "format.extract",
+			kernel.AttemptRef{JobID: "j", AttemptID: "att_" + string(rune('0'+i%10)) + "_" + strings.Repeat("x", i%5+1), OwnerGeneration: 19, JobVersion: 1},
+			map[string]any{"input": inRef},
+			func(_ context.Context, body json.RawMessage) error {
+				var it struct {
+					Kind string `json:"kind"`
+				}
+				if json.Unmarshal(body, &it) == nil && it.Kind == "text_unit" {
+					units++
+				}
+				return nil
+			})
+		if err != nil || out.Status != "completed" || units != 3 {
+			t.Fatalf("call %d failed: units=%d out=%+v err=%v", i, units, out, err)
+		}
+	}
+}

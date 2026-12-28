@@ -528,3 +528,67 @@ func TestPoolRealPythonStatelessWorkerReuse(t *testing.T) {
 		t.Fatalf("expected 1 miss + 3 hits, got %+v", st)
 	}
 }
+
+func TestPoolCloseCancelsInFlightStartPromptly(t *testing.T) {
+	started := make(chan struct{}, 1)
+	pool := NewPool(PoolConfig{
+		MaxPerKey: 1,
+		MaxTotal:  1,
+		Start: func(ctx context.Context, _ PoolKey, _ WorkerSpec) (*PooledWorker, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+
+	key := PoolKey{PluginID: "p.hang", Version: "1", OwnerGeneration: 1}
+	acqErr := make(chan error, 1)
+	go func() {
+		// Caller passes Background (no deadline): Pool.Close must cancel Start.
+		_, err := pool.Acquire(context.Background(), key, WorkerSpec{})
+		acqErr <- err
+	}()
+	<-started
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- pool.Close(time.Second) }()
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Pool.Close hung waiting for in-flight Start")
+	}
+	select {
+	case err := <-acqErr:
+		if !errors.Is(err, ErrPoolClosed) {
+			t.Fatalf("expected ErrPoolClosed, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Acquire did not return after Pool.Close")
+	}
+}
+
+func TestResourceProxyCloseAndWaitWithoutStartLoop(t *testing.T) {
+	proxy, err := NewResourceProxy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// StartLoop after Close must be a safe no-op, and Wait must not deadlock.
+	proxy.StartLoop()
+	done := make(chan struct{})
+	go func() {
+		proxy.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ResourceProxy.Wait deadlocked after Close without StartLoop")
+	}
+}

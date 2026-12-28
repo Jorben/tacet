@@ -209,11 +209,16 @@ func (s *inprocServer) run() {
 			go func(id uint64, method string, params json.RawMessage) {
 				defer wg.Done()
 				defer cancel()
-				s.execTask(tctx, id, method, params, ownerGen, ch)
-				taskMu.Lock()
-				taskCancel = nil
-				creditCh = nil
-				taskMu.Unlock()
+				releaseSlot := func() {
+					taskMu.Lock()
+					if creditCh == ch {
+						taskCancel = nil
+						creditCh = nil
+					}
+					taskMu.Unlock()
+				}
+				defer releaseSlot()
+				s.execTask(tctx, id, method, params, ownerGen, ch, releaseSlot)
 			}(msg.ID, msg.Method, msg.Params)
 
 		default:
@@ -276,7 +281,7 @@ func (s *inprocServer) openWrite(ref wireRef, limit uint64) (io.WriteCloser, err
 	return w, nil
 }
 
-func (s *inprocServer) execTask(ctx context.Context, id uint64, method string, rawParams json.RawMessage, ownerGen uint64, creditCh <-chan struct{}) {
+func (s *inprocServer) execTask(ctx context.Context, id uint64, method string, rawParams json.RawMessage, ownerGen uint64, creditCh <-chan struct{}, releaseSlot func()) {
 	var hdr struct {
 		OwnerGeneration uint64 `json:"owner_generation"`
 		Stream          struct {
@@ -287,6 +292,7 @@ func (s *inprocServer) execTask(ctx context.Context, id uint64, method string, r
 		Candidate wireRef `json:"candidate"`
 	}
 	if json.Unmarshal(rawParams, &hdr) != nil || hdr.OwnerGeneration != ownerGen || hdr.Stream.ID == "" {
+		releaseSlot()
 		_ = s.sendEnd(id, hdr.Stream.ID, 0, "failed", "PROTOCOL_INVALID")
 		return
 	}
@@ -394,6 +400,10 @@ func (s *inprocServer) execTask(ctx context.Context, id uint64, method string, r
 		}
 	}
 
+	// Release the active task slot BEFORE sending stream.end so a caller
+	// immediately starting the next sequential Stream on this session never
+	// races with cleanup of creditCh / taskCancel.
+	releaseSlot()
 	if err == nil {
 		_ = s.sendEnd(id, hdr.Stream.ID, seq, "completed", "")
 		return
