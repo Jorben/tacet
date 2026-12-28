@@ -256,6 +256,77 @@ type BuildStatus struct {
 	Dir        string `json:"dir"`
 }
 
+// NetEvent is one sanitized outbound connection record from netgate.
+type NetEvent struct {
+	Host      string `json:"host"`
+	Purpose   string `json:"purpose"`
+	Timestamp int64  `json:"timestamp"`
+	Status    string `json:"status"`
+}
+
+// SecurityInfo reports sanitized local security posture for the security dashboard.
+// Contains zero paths, file names, keys, or document content (INV-07).
+type SecurityInfo struct {
+	OutboundCount      int        `json:"outboundCount"`
+	RecentConnections  []NetEvent `json:"recentConnections"`
+	WorkspaceEncrypted bool       `json:"workspaceEncrypted"`
+	KeychainProtected  bool       `json:"keychainProtected"`
+	SandboxSupported   bool       `json:"sandboxSupported"`
+	SandboxStatus      string     `json:"sandboxStatus"`
+	OfflineMode        bool       `json:"offlineMode"`
+}
+
+// BatchValueGroup aggregates findings sharing the same category and value (HMAC group key)
+// across active/reviewable files in a batch.
+type BatchValueGroup struct {
+	Key      string   `json:"key"`
+	Category string   `json:"category"`
+	Sample   string   `json:"sample"`
+	Count    int      `json:"count"`
+	Files    int      `json:"files"`
+	Pending  int      `json:"pending"`
+	Decision string   `json:"decision"` // "redact" | "keep" | "mixed"
+	JobIDs   []string `json:"jobIds"`
+}
+
+// BatchGroupDecisionResult reports how many files/findings were updated by DecideBatchGroup
+// and how many files were skipped because their decisions were already closed.
+type BatchGroupDecisionResult struct {
+	Applied         int `json:"applied"`
+	AppliedFindings int `json:"appliedFindings"`
+	Skipped         int `json:"skipped"`
+}
+
+// QuickTextHit is one matched span in RedactText. Start and End count UTF-16 code units of the input text.
+type QuickTextHit struct {
+	Start       int    `json:"start"`
+	End         int    `json:"end"`
+	Category    string `json:"category"`
+	Text        string `json:"text"`
+	Replacement string `json:"replacement"`
+	Action      string `json:"action"` // "placeholder" | "mask" | "delete" | "keep"
+}
+
+// QuickTextResult is the in-memory redaction output of RedactText; nothing is written to disk.
+type QuickTextResult struct {
+	RedactedText string         `json:"redactedText"`
+	Findings     []QuickTextHit `json:"findings"`
+	PresetName   string         `json:"presetName"`
+}
+
+// OutputPreview is a bounded read-only preview of a completed or partial job's own validated output.
+// Never exposes file system paths.
+type OutputPreview struct {
+	Job         string `json:"job"`
+	OutputName  string `json:"outputName"`
+	Format      string `json:"format"`
+	Text        string `json:"text"`
+	Truncated   bool   `json:"truncated"`
+	Bytes       int64  `json:"bytes"`
+	Digest      string `json:"digest"`
+	Previewable bool   `json:"previewable"`
+}
+
 // Core is the one interface the desktop app and the CLI use (AR-10). The
 // engine implements it; nothing else reaches the kernel.
 type Core interface {
@@ -345,6 +416,16 @@ type Core interface {
 	Clean(ctx context.Context, batch string) error
 	// CleanFile removes what the workspace holds for one file that has ended; the rest of its batch stays.
 	CleanFile(ctx context.Context, job string) error
+	// SecurityInfo reports sanitized local security posture (outbound count, recent netgate events, encryption, sandbox).
+	SecurityInfo(ctx context.Context) (SecurityInfo, error)
+	// BatchGroups aggregates findings across active/reviewable files in a batch by (category, group key).
+	BatchGroups(ctx context.Context, batch string) ([]BatchValueGroup, error)
+	// DecideBatchGroup applies keep/redact across all eligible files in a batch for one group key, skipping closed files.
+	DecideBatchGroup(ctx context.Context, batch, groupKey string, keep bool) (BatchGroupDecisionResult, error)
+	// RedactText runs the Go rules engine and scheme actions in memory with zero disk writes.
+	RedactText(ctx context.Context, text, presetID string) (QuickTextResult, error)
+	// OutputPreview reads a bounded UTF-8 preview of a completed or partial job's own validated output.
+	OutputPreview(ctx context.Context, job string) (OutputPreview, error)
 	Close() error
 }
 

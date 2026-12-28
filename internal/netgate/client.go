@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -27,6 +28,9 @@ type Options struct {
 	Hosts []string
 	// TLS is for tests that trust a local certificate; production leaves it nil.
 	TLS *tls.Config
+	// Purpose is a closed, sanitized tag recorded in Gate.RecentEvents (e.g.
+	// "model_download", "update_check"); empty defaults to "network".
+	Purpose string
 }
 
 // HTTPClient returns the only way the application talks to the network. It is
@@ -81,7 +85,7 @@ func (l *Lease) HTTPClient(o Options) (*http.Client, error) {
 	}
 	context.AfterFunc(l.ctx, base.CloseIdleConnections)
 	return &http.Client{
-		Transport: &guard{lease: l, base: base, check: check},
+		Transport: &guard{lease: l, base: base, check: check, purpose: sanitizePurpose(o.Purpose)},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return ErrTooManyHops
@@ -92,9 +96,10 @@ func (l *Lease) HTTPClient(o Options) (*http.Client, error) {
 }
 
 type guard struct {
-	lease *Lease
-	base  *http.Transport
-	check func(*url.URL) error
+	lease   *Lease
+	base    *http.Transport
+	check   func(*url.URL) error
+	purpose string
 }
 
 func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -111,13 +116,21 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	unbind := context.AfterFunc(g.lease.ctx, cancel)
 	stop := func() { unbind(); cancel() }
 	resp, err := g.base.RoundTrip(req.WithContext(ctx))
+	host := req.URL.Hostname()
 	if err != nil {
 		stop()
 		if g.lease.ctx.Err() != nil {
+			g.lease.gate.recordEvent(Event{Host: host, Purpose: g.purpose, Status: "cancelled"})
 			return nil, ErrLeaseReleased
 		}
+		g.lease.gate.recordEvent(Event{Host: host, Purpose: g.purpose, Status: "error"})
 		return nil, err
 	}
+	status := "ok"
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		status = fmt.Sprintf("http_%d", resp.StatusCode)
+	}
+	g.lease.gate.recordEvent(Event{Host: host, Purpose: g.purpose, Status: status})
 	resp.Body = &leasedBody{ReadCloser: resp.Body, lease: g.lease, stop: stop}
 	return resp, nil
 }

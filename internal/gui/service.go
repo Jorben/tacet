@@ -702,3 +702,55 @@ func (s *Service) OpenModelDirectory(id string) error {
 	}
 	return publicError(s.host.OpenDirectory(dir))
 }
+
+// -- security, batch group review, quick text & output preview -----------------
+
+// SecurityInfo reports sanitized local security posture (no paths, secrets or content).
+func (s *Service) SecurityInfo() (app.SecurityInfo, error) {
+	core, err := s.engine()
+	if err != nil {
+		return app.SecurityInfo{}, publicError(err)
+	}
+	info, err := core.SecurityInfo(context.Background())
+	return info, publicError(err)
+}
+
+// BatchGroups aggregates findings across active/reviewable files in a batch by (category, group key).
+func (s *Service) BatchGroups(batch string) ([]app.BatchValueGroup, error) {
+	core, err := s.engine()
+	if err != nil {
+		return nil, publicError(err)
+	}
+	groups, err := core.BatchGroups(context.Background(), batch)
+	return groups, publicError(err)
+}
+
+// DecideBatchGroup applies a keep/redact decision across all eligible files in a batch for one group key.
+func (s *Service) DecideBatchGroup(batch, groupKey string, keep bool) (app.BatchGroupDecisionResult, error) {
+	core, err := s.engine()
+	if err != nil {
+		return app.BatchGroupDecisionResult{}, publicError(err)
+	}
+	res, err := core.DecideBatchGroup(context.Background(), batch, groupKey, keep)
+	return res, publicError(err)
+}
+
+// RedactText runs the Go rules engine and scheme actions in memory with zero files written to disk.
+func (s *Service) RedactText(text, preset string) (app.QuickTextResult, error) {
+	core, err := s.engine()
+	if err != nil {
+		return app.QuickTextResult{}, publicError(err)
+	}
+	res, err := core.RedactText(context.Background(), text, preset)
+	return res, publicError(err)
+}
+
+// OutputPreview reads a bounded read-only preview of a completed or partial job's own validated output.
+func (s *Service) OutputPreview(job string) (app.OutputPreview, error) {
+	core, err := s.engine()
+	if err != nil {
+		return app.OutputPreview{}, publicError(err)
+	}
+	res, err := core.OutputPreview(context.Background(), job)
+	return res, publicError(err)
+}

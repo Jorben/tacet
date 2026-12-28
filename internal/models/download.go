@@ -157,7 +157,7 @@ func (s *Service) transfer(ctx context.Context, e Entry) error {
 		return err
 	}
 	defer lease.Release()
-	fetcher, err := lease.Fetcher(netgate.Options{Hosts: s.cfg.Hosts, TLS: s.cfg.TLS})
+	fetcher, err := lease.Fetcher(netgate.Options{Hosts: s.cfg.Hosts, TLS: s.cfg.TLS, Purpose: "model_download"})
 	if err != nil {
 		return err
 	}

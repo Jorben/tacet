@@ -79,6 +79,53 @@ func (f *fakeCore) DownloadModel(_ context.Context, id string) error {
 	f.asked = append(f.asked, "download:"+id)
 	return f.err
 }
+func (f *fakeCore) SecurityInfo(context.Context) (app.SecurityInfo, error) {
+	f.asked = append(f.asked, "security")
+	if f.err != nil {
+		return app.SecurityInfo{}, f.err
+	}
+	return app.SecurityInfo{
+		OutboundCount:      0,
+		RecentConnections:  []app.NetEvent{},
+		WorkspaceEncrypted: true,
+		KeychainProtected:  true,
+		SandboxSupported:   true,
+		SandboxStatus:      "darwin-seatbelt: enforced",
+		OfflineMode:        true,
+	}, nil
+}
+func (f *fakeCore) BatchGroups(_ context.Context, batch string) ([]app.BatchValueGroup, error) {
+	f.asked = append(f.asked, "batch-groups:"+batch)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []app.BatchValueGroup{{Key: "phone:abc", Category: "phone", Sample: "13812345678", Count: 3, Files: 2, Pending: 3, Decision: "redact", JobIDs: []string{"j1", "j2"}}}, nil
+}
+func (f *fakeCore) DecideBatchGroup(_ context.Context, batch, groupKey string, keep bool) (app.BatchGroupDecisionResult, error) {
+	f.asked = append(f.asked, "decide-batch-group:"+batch+":"+groupKey)
+	if f.err != nil {
+		return app.BatchGroupDecisionResult{}, f.err
+	}
+	return app.BatchGroupDecisionResult{Applied: 2, AppliedFindings: 3, Skipped: 1}, nil
+}
+func (f *fakeCore) RedactText(_ context.Context, text, preset string) (app.QuickTextResult, error) {
+	f.asked = append(f.asked, "redact-text:"+preset)
+	if f.err != nil {
+		return app.QuickTextResult{}, f.err
+	}
+	return app.QuickTextResult{
+		RedactedText: strings.ReplaceAll(text, "13812345678", "[手机号]"),
+		Findings:     []app.QuickTextHit{{Start: 0, End: 11, Category: "phone", Text: "13812345678", Replacement: "[手机号]", Action: "placeholder"}},
+		PresetName:   "办公外发",
+	}, nil
+}
+func (f *fakeCore) OutputPreview(_ context.Context, job string) (app.OutputPreview, error) {
+	f.asked = append(f.asked, "output-preview:"+job)
+	if f.err != nil {
+		return app.OutputPreview{}, f.err
+	}
+	return app.OutputPreview{Job: job, OutputName: "b0001-f0001.txt", Format: "txt", Text: "[手机号]", Bytes: 11, Digest: "sha256:abc", Previewable: true}, nil
+}
 func (f *fakeCore) Subscribe(fn func(string)) func() {
 	f.notify = fn
 	return func() { f.notify = nil }
@@ -483,5 +530,58 @@ func TestDecideFindingAndUndoDecisionForwardAndKeepOnlyClosedCodes(t *testing.T)
 	}
 	if _, err := NewService(nil, nil).UndoDecision("j3"); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
 		t.Fatalf("no engine: %v", err)
+	}
+}
+
+func TestWave2APIsForwardAndKeepOnlyClosedErrorCodes(t *testing.T) {
+	c := &fakeCore{}
+	s := NewService(opener(c, nil), &fakeHost{})
+
+	sec, err := s.SecurityInfo()
+	if err != nil || !sec.WorkspaceEncrypted || !sec.OfflineMode || sec.OutboundCount != 0 {
+		t.Fatalf("SecurityInfo: %+v %v", sec, err)
+	}
+	groups, err := s.BatchGroups("b0001")
+	if err != nil || len(groups) != 1 || groups[0].Key != "phone:abc" {
+		t.Fatalf("BatchGroups: %+v %v", groups, err)
+	}
+	dec, err := s.DecideBatchGroup("b0001", "phone:abc", true)
+	if err != nil || dec.Applied != 2 || dec.Skipped != 1 {
+		t.Fatalf("DecideBatchGroup: %+v %v", dec, err)
+	}
+	qt, err := s.RedactText("13812345678", "p1")
+	if err != nil || qt.RedactedText != "[手机号]" || qt.PresetName != "办公外发" {
+		t.Fatalf("RedactText: %+v %v", qt, err)
+	}
+	pv, err := s.OutputPreview("j1")
+	if err != nil || !pv.Previewable || pv.Text != "[手机号]" {
+		t.Fatalf("OutputPreview: %+v %v", pv, err)
+	}
+
+	// Secret paths inside errors must be stripped to closed codes.
+	c.err = errors.New("NOT_FOUND: /Users/alice/secret.txt")
+	if _, err := s.OutputPreview("j1"); err == nil || err.Error() != "NOT_FOUND" {
+		t.Fatalf("closed code strip: %v", err)
+	}
+	c.err = errors.New("open /Users/alice/secret.txt: permission denied")
+	if _, err := s.RedactText("x", ""); err == nil || err.Error() != "INTERNAL_ERROR" {
+		t.Fatalf("path strip: %v", err)
+	}
+
+	noEng := NewService(nil, nil)
+	if _, err := noEng.SecurityInfo(); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine SecurityInfo: %v", err)
+	}
+	if _, err := noEng.BatchGroups("b1"); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine BatchGroups: %v", err)
+	}
+	if _, err := noEng.DecideBatchGroup("b1", "k", true); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine DecideBatchGroup: %v", err)
+	}
+	if _, err := noEng.RedactText("x", ""); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine RedactText: %v", err)
+	}
+	if _, err := noEng.OutputPreview("j1"); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no engine OutputPreview: %v", err)
 	}
 }

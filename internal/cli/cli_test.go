@@ -142,7 +142,22 @@ func (f *fake) Retry(_ context.Context, _ string, j []string) error {
 func (f *fake) Clean(context.Context, string) error      { f.rec("clean"); return f.cleanErr }
 func (f *fake) CancelFile(context.Context, string) error { return nil }
 func (f *fake) CleanFile(context.Context, string) error  { return nil }
-func (f *fake) Close() error                             { f.rec("close"); return nil }
+func (f *fake) SecurityInfo(context.Context) (app.SecurityInfo, error) {
+	return app.SecurityInfo{}, nil
+}
+func (f *fake) BatchGroups(context.Context, string) ([]app.BatchValueGroup, error) {
+	return nil, nil
+}
+func (f *fake) DecideBatchGroup(context.Context, string, string, bool) (app.BatchGroupDecisionResult, error) {
+	return app.BatchGroupDecisionResult{}, nil
+}
+func (f *fake) RedactText(context.Context, string, string) (app.QuickTextResult, error) {
+	return app.QuickTextResult{}, nil
+}
+func (f *fake) OutputPreview(context.Context, string) (app.OutputPreview, error) {
+	return app.OutputPreview{}, nil
+}
+func (f *fake) Close() error { f.rec("close"); return nil }
 
 func opener(f *fake, err error) Opener {
 	return func(context.Context, string) (app.Core, error) {
