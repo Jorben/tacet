@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
-import { getState } from "../store";
+import { getState, store } from "../store";
 import { timers } from "../actions/timers";
 import { openBatchFile } from "../actions/batch";
 import { $, $$, button, click, go, key, menuTexts, mountApp, pick, press, tick, type as typeInto, win } from "./helpers";
@@ -73,6 +73,27 @@ describe("批量 · 预检", () => {
     press("验证后自动导出");
     expect(button("验证后自动导出").getAttribute("aria-checked")).not.toBe(before);
     expect($(".pc-more-summary")!.textContent).toContain("手动导出");
+  });
+
+  it("真实批次导出位置：长路径仅在说明行缩写展示、按钮不重复拉宽，空输出回退为“默认位置”", () => {
+    go("b1");
+    const longDir = "/Users/jorben/Documents/Projects/ClientAudit2026/Q4-Confidential-Exports/redacted-output-folder";
+    act(() => store.update((d) => {
+      d.batch!.out = longDir;
+      d.batch!.live = { id: "b0001", jobs: [], outputDir: longDir };
+    }));
+    const outRow = $(".pc-out-row")!;
+    expect(outRow.querySelector(".rs")!.textContent).toBe("~/Documents/Projects/ClientAudit2026/Q4-Confidential-Exports/redacted-output-folder");
+    expect(outRow.querySelector(".rs")!.getAttribute("title")).toBe(longDir);
+    expect(outRow.querySelector(".pc-out-btn")!.textContent).toBe("更改位置");
+    expect($(".pc-foot")!.textContent).toContain("导出至 ~/Documents/Projects/ClientAudit2026/Q4-Confidential-Exports/redacted-output-folder");
+    // Empty outputDir & empty out falls back to "默认位置" instead of rendering blank.
+    act(() => store.update((d) => {
+      d.batch!.out = "";
+      d.batch!.live = { id: "b0001", jobs: [], outputDir: "" };
+    }));
+    expect(outRow.querySelector(".pc-out-btn")!.textContent).toBe("默认位置");
+    expect($(".pc-foot")!.textContent).toContain("导出至 默认位置");
   });
 
   it("取消回到首页", () => {

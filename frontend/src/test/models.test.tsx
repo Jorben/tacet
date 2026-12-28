@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent } from "@testing-library/react";
 import { store } from "../store";
 import { homeRelative, hubUrl, splitPath } from "../actions/models";
+import { stopConfigSync } from "../actions/liveConfig";
 import { FakeEngine } from "./liveFake";
 import { setService } from "../services";
 import { mockService } from "../services/mock";
@@ -45,10 +46,14 @@ describe("模型准备状态", () => {
   it("首页一键下载在连接真实引擎时直接调用 downloadModel", async () => {
     const engine = new FakeEngine();
     setService({ ...mockService, engine });
-    go("fresh");
-    await act(async () => { press("一键下载模型"); });
-    expect(engine.calls).toContain("downloadModel:astr");
-    setService(null);
+    try {
+      go("fresh");
+      await act(async () => { press("一键下载模型"); });
+      expect(engine.calls).toContain("downloadModel:astr");
+    } finally {
+      stopConfigSync();
+      setService(null);
+    }
   });
 
   it("插件页显示模型的推理设备与存储位置（内核报告时）", () => {

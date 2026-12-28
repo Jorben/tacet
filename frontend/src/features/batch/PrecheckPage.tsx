@@ -32,7 +32,9 @@ export function PrecheckPage({ batch: B }: { batch: Batch }) {
   const busy = models.some((m) => ["downloading", "verifying", "loading"].includes(m.status));
 
   const mode: "guided" | "strict" = B.mode === "strict" ? "strict" : "guided";
-  const outputDesc = B.live?.outputDir ? homeRelative(B.live.outputDir) : "输出脱敏副本，不覆盖原文件";
+  const liveDir = B.live?.outputDir ?? "";
+  const outputDesc = liveDir ? homeRelative(liveDir) : "输出脱敏副本，不覆盖原文件";
+  const outputBtnLabel = liveDir ? "更改位置" : B.out || "默认位置";
   const moreSummary = [
     mode === "strict" ? "严格" : "引导",
     B.imgAct === "remove" ? "图像涂抹" : "图像保留",
@@ -42,7 +44,8 @@ export function PrecheckPage({ batch: B }: { batch: Batch }) {
   const readiness = needsModel
     ? (model?.name || "所选模型") + " " + (model ? MODEL_LABELS[model.status] : "不可用") + " · 置信度 ≥ " + formatConfidence(presetConfidence(findPresetByName(presets, B.preset), models))
     : "仅规则 · 无需模型";
-  const footText = readiness + " · 导出至 " + (B.out || "默认位置");
+  const footOut = liveDir ? homeRelative(liveDir) : B.out || "默认位置";
+  const footText = readiness + " · 导出至 " + footOut;
 
   return (
     <Page>
@@ -80,10 +83,12 @@ export function PrecheckPage({ batch: B }: { batch: Batch }) {
           title="导出位置"
           className="pc-out-row"
           description={outputDesc}
-          descriptionClassName={B.live?.outputDir ? "mono" : undefined}
-          descriptionProps={B.live?.outputDir ? { title: B.live.outputDir } : undefined}
+          descriptionClassName={liveDir ? "mono" : undefined}
+          descriptionProps={liveDir ? { title: liveDir } : undefined}
         >
-          <SelectButton onClick={(e) => openBatchOutputMenu(e.currentTarget)}>{B.out}</SelectButton>
+          <SelectButton className="pc-out-btn" title={liveDir || B.out || undefined} onClick={(e) => openBatchOutputMenu(e.currentTarget)}>
+            <span className="pc-out-btn-label">{outputBtnLabel}</span>
+          </SelectButton>
         </Row>
         <details className="pc-more">
           <summary className="row pc-more-head">
