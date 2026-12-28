@@ -80,18 +80,53 @@ func (e *Engine) RedactText(ctx context.Context, text, presetID string) (QuickTe
 		if err := json.Unmarshal(sObj.Content, &scheme); err != nil {
 			return ErrInvalid
 		}
+		var rc config.RulesContent
+		if err := json.Unmarshal(rObj.Content, &rc); err != nil {
+			return ErrInvalid
+		}
 		ruleContent = append([]byte(nil), rObj.Content...)
 		ruleSetDigest = "sha256:" + hexSum(ruleContent)
+		if len(pc.ExtraRuleSetIDs) > 0 {
+			seen := make(map[string]bool, len(rc.Rules))
+			for _, r := range rc.Rules {
+				seen[r.ID] = true
+			}
+			digestParts := [][]byte{[]byte(rObj.Digest)}
+			for _, extraID := range pc.ExtraRuleSetIDs {
+				eObj, err := e.cfg.Get(tx, extraID)
+				if err != nil {
+					return mapConfigErr(err)
+				}
+				if eObj.Kind != config.RuleSet {
+					return ErrInvalid
+				}
+				var more config.RulesContent
+				if err := json.Unmarshal(eObj.Content, &more); err != nil {
+					return ErrInvalid
+				}
+				for _, r := range more.Rules {
+					if seen[r.ID] {
+						return ErrInvalid
+					}
+					seen[r.ID] = true
+				}
+				rc.Rules = append(rc.Rules, more.Rules...)
+				digestParts = append(digestParts, []byte(eObj.Digest))
+			}
+			merged, err := json.Marshal(rc)
+			if err != nil {
+				return ErrInvalid
+			}
+			ruleContent = merged
+			ruleSetDigest = "sha256:" + hexSum(digestParts...)
+		}
 
 		catSet := map[string]bool{}
 		for c := range scheme.CategoryActions {
 			catSet[c] = true
 		}
-		var rc config.RulesContent
-		if json.Unmarshal(ruleContent, &rc) == nil {
-			for _, r := range rc.Enabled() {
-				catSet[r.Category] = true
-			}
+		for _, r := range rc.Enabled() {
+			catSet[r.Category] = true
 		}
 		enabledCats = make([]string, 0, len(catSet))
 		for c := range catSet {

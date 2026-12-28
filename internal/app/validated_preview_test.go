@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/jorben/tacet/internal/export"
+	"github.com/jorben/tacet/internal/store"
 )
 
 func TestOutputPreviewReadsValidatedOutputAndNeverLeaksPaths(t *testing.T) {
@@ -150,6 +153,37 @@ func TestOutputPreviewTruncatesLargeUTF8Cleanly(t *testing.T) {
 	}
 	if strings.Contains(pv.Text, "13812345678") {
 		t.Fatal("truncated preview leaked phone number")
+	}
+
+	// Remove the workspace candidate registration so OutputPreview exercises the fallback delivery path
+	// for a >512 KiB file, verifying full-file SHA-256 digest checks both before and after tampering past 512 KiB.
+	jobID := st.Files[0].ID
+	if err := e.ws.Commit(ctx, func(tx store.Tx) error { return (export.Repository{}).Purge(tx, jobID) }); err != nil {
+		t.Fatal(err)
+	}
+	pvFallback, err := e.OutputPreview(ctx, jobID)
+	if err != nil {
+		t.Fatalf("intact >512 KiB fallback delivery failed: %v", err)
+	}
+	if !pvFallback.Previewable || !pvFallback.Truncated || pvFallback.Text != pv.Text {
+		t.Fatalf("fallback preview mismatch: truncated=%v previewable=%v", pvFallback.Truncated, pvFallback.Previewable)
+	}
+
+	deliveredPath := filepath.Join(out, pv.OutputName)
+	data, err := os.ReadFile(deliveredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) <= MaxOutputPreviewBytes {
+		t.Fatalf("expected delivered file > %d bytes, got %d", MaxOutputPreviewBytes, len(data))
+	}
+	// Flip the final byte (well past the 512 KiB preview window).
+	data[len(data)-1] ^= 0x01
+	if err := os.WriteFile(deliveredPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OutputPreview(ctx, jobID); err == nil || err.Error() != "OUTPUT_DIGEST_MISMATCH" {
+		t.Fatalf("tampered >512 KiB fallback delivery = %v, want OUTPUT_DIGEST_MISMATCH", err)
 	}
 }
 

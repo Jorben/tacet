@@ -217,9 +217,15 @@ func (e *Engine) readValidatedOutput(job string, version uint64, cand export.Can
 		if err != nil {
 			return nil, 0, errors.New("OUTPUT_UNREADABLE")
 		}
-		if len(raw) <= MaxOutputPreviewBytes && del.Digest != "" {
-			sum := sha256.Sum256(raw)
-			if "sha256:"+hex.EncodeToString(sum[:]) != del.Digest {
+		if del.Digest != "" {
+			h := sha256.New()
+			h.Write(raw)
+			if len(raw) > MaxOutputPreviewBytes {
+				if _, err := io.Copy(h, f); err != nil {
+					return nil, 0, errors.New("OUTPUT_UNREADABLE")
+				}
+			}
+			if "sha256:"+hex.EncodeToString(h.Sum(nil)) != del.Digest {
 				return nil, 0, errors.New("OUTPUT_DIGEST_MISMATCH")
 			}
 		}

@@ -167,3 +167,57 @@ func TestRedactTextValidationAndBounds(t *testing.T) {
 		t.Fatalf("unknown preset: %v", err)
 	}
 }
+
+func TestRedactTextMergesExtraRuleSets(t *testing.T) {
+	ws := filepath.Join(t.TempDir(), "ws")
+	e := openEngine(t, ws, &memKey{}, true)
+	defer e.Close()
+
+	ctx := t.Context()
+	extraRulesJSON, err := json.Marshal(config.RulesContent{
+		Rules: []config.RuleContent{
+			{
+				ID:       "custom_proj_code",
+				Name:     "项目代号",
+				Category: "secret",
+				Pattern:  `PROJ-\d{4}`,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraRS, err := e.ConfigCreate(ctx, "ruleset", "自定义项目代号规则", "", string(extraRulesJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	presetJSON, err := json.Marshal(config.PresetContent{
+		RuleSetID:       RuleSetID,
+		ExtraRuleSetIDs: []string{extraRS.ID},
+		SchemeID:        SchemeID,
+		Mode:            "guided",
+		RulesOnly:       true,
+		MemoryBytes:     1 << 30,
+		DPI:             200,
+		Style:           "default",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pItem, err := e.ConfigCreate(ctx, "preset", "含扩展规则预设", "", string(presetJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := "代号 PROJ-9988，联系人电话 13812345678。"
+	res, err := e.RedactText(ctx, text, pItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.RedactedText, "PROJ-9988") || strings.Contains(res.RedactedText, "13812345678") {
+		t.Fatalf("expected both extra ruleset and base ruleset to redact, got: %q (hits=%+v)", res.RedactedText, res.Findings)
+	}
+	if len(res.Findings) != 2 {
+		t.Fatalf("expected 2 findings (secret + phone), got: %+v", res.Findings)
+	}
+}
