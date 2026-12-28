@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jorben/tacet/internal/categories"
@@ -20,12 +21,14 @@ import (
 	"github.com/jorben/tacet/internal/export"
 	"github.com/jorben/tacet/internal/extract"
 	"github.com/jorben/tacet/internal/findings"
+	"github.com/jorben/tacet/internal/host"
 	"github.com/jorben/tacet/internal/jobs"
 	"github.com/jorben/tacet/internal/keys"
 	"github.com/jorben/tacet/internal/models"
 	"github.com/jorben/tacet/internal/netgate"
 	"github.com/jorben/tacet/internal/policy"
 	"github.com/jorben/tacet/internal/publish"
+	"github.com/jorben/tacet/internal/query"
 	"github.com/jorben/tacet/internal/refs"
 	"github.com/jorben/tacet/internal/registry"
 	"github.com/jorben/tacet/internal/retention"
@@ -139,28 +142,35 @@ type Options struct {
 // Engine is the shared kernel of the desktop app and the CLI: the same
 // stages, the same verdicts (AR-10).
 type Engine struct {
-	opt    Options
-	ws     *workspace.Workspace
-	jobs   *jobs.Repository
-	queue  *sched.Queue
-	disp   *sched.Dispatcher
-	gate   *netgate.Gate
-	refs   *refs.Manager
-	cfg    *config.Repository
-	reg    *registry.Repository
-	snap   snapshot.Repository
-	revs   *review.Service
-	exc    exceptions.Repository
-	fr     *findings.Repository
-	cov    coverage.Repository
-	units  extract.Repository
-	pol    *policy.Service
-	pub    *publish.Service
-	act    *activity
-	exp    *export.Service
-	val    *validate.Service
-	pipe   *extract.Pipeline
-	runner *validate.Runner
+	opt        Options
+	ws         *workspace.Workspace
+	jobs       *jobs.Repository
+	queue      *sched.Queue
+	disp       *sched.Dispatcher
+	gate       *netgate.Gate
+	refs       *refs.Manager
+	cfg        *config.Repository
+	reg        *registry.Repository
+	snap       snapshot.Repository
+	revs       *review.Service
+	exc        exceptions.Repository
+	fr         *findings.Repository
+	cov        coverage.Repository
+	units      extract.Repository
+	pol        *policy.Service
+	pub        *publish.Service
+	act        *activity
+	exp        *export.Service
+	val        *validate.Service
+	pipe       *extract.Pipeline
+	runner     *validate.Runner
+	formatPool *host.Pool
+	modelPool  *host.Pool
+	scratchDir string
+	proj       *query.Projection
+	projMu     sync.Mutex
+	projSynced atomic.Uint64
+	projInit   atomic.Bool
 
 	mu            sync.Mutex
 	secrets       map[string][]byte // job -> password waiting for its preflight; memory only
@@ -231,7 +241,7 @@ type plugin struct {
 
 func allModules() []store.Module {
 	return []store.Module{jobs.Module(), snapshot.Module(), config.Module(), registry.Module(), refs.Module(), findings.Module(), coverage.Module(),
-		extract.Module(), review.Module(), exceptions.Module(), policy.Module(), export.Module(), validate.Module(), publish.Module(), retention.Module(), models.Module(), appModule()}
+		extract.Module(), review.Module(), exceptions.Module(), policy.Module(), export.Module(), validate.Module(), publish.Module(), retention.Module(), models.Module(), query.Module(), appModule()}
 }
 
 // Open takes the workspace, restores keys and files, seeds the built-in
@@ -284,6 +294,9 @@ func Open(ctx context.Context, opt Options) (*Engine, error) {
 		return nil, err
 	}
 	if err = starter.Start(ctx); err != nil {
+		e.pv.stopPrefetch()
+		e.closePools(lifecycle.SystemShutdown)
+		e.pv.waitPrefetch()
 		if e.ws != nil {
 			e.ws.Close()
 		}
@@ -306,6 +319,25 @@ func (e *Engine) openWorkspace(ctx context.Context, reg *store.Registry) error {
 		e.ws = nil
 		return err
 	}
+	e.scratchDir = filepath.Join(opt.Dir, "scratch")
+	if err = os.MkdirAll(e.scratchDir, 0o700); err != nil {
+		return err
+	}
+	e.formatPool = host.NewPool(host.PoolConfig{
+		MaxPerKey:   2,
+		MaxTotal:    4,
+		IdleTTL:     60 * time.Second,
+		MaxUses:     100,
+		HealthCheck: true,
+	})
+	e.modelPool = host.NewPool(host.PoolConfig{
+		MaxPerKey:   1,
+		MaxTotal:    1,
+		IdleTTL:     60 * time.Second,
+		MaxUses:     100,
+		HealthCheck: true,
+	})
+	e.proj = query.NewProjection(e.ws.DB(), jobViews{e.jobs})
 	resDir := filepath.Join(opt.Dir, "resources")
 	if err = os.MkdirAll(resDir, 0o700); err != nil {
 		return err

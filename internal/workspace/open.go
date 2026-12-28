@@ -49,14 +49,17 @@ type Versions interface {
 
 // Workspace is an open, exclusively owned workspace.
 type Workspace struct {
-	mu       sync.Mutex // the serial commit section
-	header   *os.File
-	gen      uint64
-	backend  Backend
-	versions Versions
-	closed   bool
-	keys     *keys.Manager
-	closers  []func() error // released after the lock-holding commit section ends, in reverse order
+	closeMu     sync.RWMutex // shared by Commit/Read/WithDB; held exclusively by Close
+	mu          sync.Mutex   // the serial write commit section
+	header      *os.File
+	gen         uint64
+	backend     Backend
+	readBackend Backend // concurrent read-only WAL backend when available
+	db          *store.DB
+	versions    Versions
+	closed      bool
+	keys        *keys.Manager
+	closers     []func() error // released after the lock-holding commit section ends, in reverse order
 }
 
 var _ Session = (*Workspace)(nil)
@@ -147,6 +150,8 @@ func (w *Workspace) Commit(ctx context.Context, fn func(tx store.Tx) error) erro
 }
 
 func (w *Workspace) commit(ctx context.Context, fn func(store.Tx) error) ([]func(), error) {
+	w.closeMu.RLock()
+	defer w.closeMu.RUnlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -177,6 +182,51 @@ func (w *Workspace) commit(ctx context.Context, fn func(store.Tx) error) ([]func
 	}
 	done = true
 	return wrapped.hooks, nil
+}
+
+// Read runs fn in a read-only transaction. When backed by a WAL read pool
+// (OpenManaged), Read never acquires the write mutex w.mu and runs concurrently
+// with Commit and other Read calls.
+func (w *Workspace) Read(ctx context.Context, fn func(tx store.Tx) error) error {
+	w.closeMu.RLock()
+	defer w.closeMu.RUnlock()
+	if w.closed {
+		return ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	backend := w.readBackend
+	if backend == nil {
+		// Fallback for workspaces opened with a single-connection or non-WAL backend.
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		backend = w.backend
+	}
+	tx, err := backend.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// DB exposes the managed *store.DB (nil for workspaces opened with Open).
+// Prefer WithDB for concurrent access so Close waits for in-flight operations.
+func (w *Workspace) DB() *store.DB { return w.db }
+
+// WithDB runs fn against the managed *store.DB while holding the workspace's
+// shared lifecycle lock so Close waits for fn before closing the database.
+func (w *Workspace) WithDB(fn func(*store.DB) error) error {
+	w.closeMu.RLock()
+	defer w.closeMu.RUnlock()
+	if w.closed || w.db == nil {
+		return ErrClosed
+	}
+	return fn(w.db)
 }
 
 // Admit rejects results of an older generation, an abandoned attempt or an
@@ -210,10 +260,10 @@ func (w *Workspace) AdmitTx(tx store.Tx, a kernel.AttemptRef) error {
 	return nil
 }
 
-// Close releases the lock. Pending commits finish first.
+// Close releases the lock. Pending commits and reads finish first.
 func (w *Workspace) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.closeMu.Lock()
+	defer w.closeMu.Unlock()
 	if w.closed {
 		return ErrClosed
 	}

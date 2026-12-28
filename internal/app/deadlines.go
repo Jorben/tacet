@@ -48,7 +48,7 @@ func (c stageContext) Attempt() kernel.AttemptRef { return c.attempt }
 // withDeadline gives the stage its budget; exceeded reports whether a plugin call ended because of it.
 func (e *Engine) withDeadline(ctx sched.StageContext, kind kernel.StageKind) (sched.StageContext, func() bool) {
 	var size int64
-	e.ws.Commit(ctx, func(tx store.Tx) error {
+	e.ws.Read(ctx, func(tx store.Tx) error {
 		if m, err := getMember(tx, ctx.Attempt().JobID); err == nil {
 			size = m.Size
 		}

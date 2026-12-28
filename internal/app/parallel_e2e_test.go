@@ -276,12 +276,13 @@ func TestAFileDecidedOnStaysAheadOnItsWayToDelivery(t *testing.T) {
 	}
 }
 
-// A15: however many tasks want the model, one worker runs at a time. Each holder checks it is alone, under -race.
+// A15: however many tasks want the model, one worker runs at a time and the pooled worker is reused.
+// Each holder checks it is alone, under -race.
 func TestOneModelWorkerRunsHoweverManyTasksWantIt(t *testing.T) {
 	e, args, _ := probeEngine(t, workerNoBackend, false)
 	m := e.modelByID(probeModel)
 	const tasks = 4
-	var holding, most atomic.Int32
+	var holding, most, completed atomic.Int32
 	var wg sync.WaitGroup
 	for i := range tasks {
 		wg.Add(1)
@@ -300,6 +301,7 @@ func TestOneModelWorkerRunsHoweverManyTasksWantIt(t *testing.T) {
 					break
 				}
 			}
+			completed.Add(1)
 			holding.Add(-1)
 			release()
 		}()
@@ -308,7 +310,10 @@ func TestOneModelWorkerRunsHoweverManyTasksWantIt(t *testing.T) {
 	if most.Load() != 1 {
 		t.Fatalf("%d model workers held at once", most.Load())
 	}
-	if s := starts(t, args); len(s) != tasks { // the control: they all did start one
-		t.Fatalf("workers started: %q", s)
+	if completed.Load() != tasks {
+		t.Fatalf("completed %d of %d model tasks", completed.Load(), tasks)
+	}
+	if s := starts(t, args); len(s) != 1 { // pooled model worker starts once and stays warm across tasks
+		t.Fatalf("workers started: %d (%q), want 1 warm pooled worker", len(s), s)
 	}
 }

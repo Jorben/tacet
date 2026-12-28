@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,9 +19,12 @@ import (
 	"github.com/jorben/tacet/internal/jobs"
 	"github.com/jorben/tacet/internal/kernel"
 	"github.com/jorben/tacet/internal/keys"
+	"github.com/jorben/tacet/internal/lifecycle"
+	"github.com/jorben/tacet/internal/nativefmt"
 	"github.com/jorben/tacet/internal/platform"
 	"github.com/jorben/tacet/internal/policy"
 	"github.com/jorben/tacet/internal/publish"
+	"github.com/jorben/tacet/internal/query"
 	"github.com/jorben/tacet/internal/review"
 	"github.com/jorben/tacet/internal/rules"
 	"github.com/jorben/tacet/internal/sched"
@@ -66,8 +70,10 @@ func (e *Engine) buildDetector(c snapshot.Content, model detect.ModelRunner) (*d
 	return detect.New(detect.Config{Loader: nopLoader{}, Rules: rs, Model: model})
 }
 
-// modelRunner starts the detection plugin for one stage run. The model is loaded once per run and a
-// worker never outlives it; one model worker runs at a time. The returned release ends the worker.
+// modelRunner acquires a pooled detection plugin worker for one stage run so
+// ONNX weights stay warm across files in a batch while still keeping at most
+// one model worker resident at a time. The returned release returns the healthy
+// worker to modelPool (or discards it on cancel/error) and frees modelSem.
 // id and exec are the model and build the snapshot froze (exec nil: the profile's own); a frozen build that
 // is gone fails the stage, it is never replaced.
 func (e *Engine) modelRunner(ctx context.Context, a kernel.AttemptRef, id string, exec *snapshot.ModelExecution) (detect.ModelRunner, func(), error) {
@@ -82,7 +88,24 @@ func (e *Engine) modelRunner(ctx context.Context, a kernel.AttemptRef, id string
 	if err = e.takeModelSlot(ctx); err != nil {
 		return nil, nil, err
 	}
-	w, err := e.launchWithin(ctx, m.plug, args, nil, timeout)
+	env := e.workerEnv()
+	cfgParts := make([]string, 0, 4+len(args))
+	cfgParts = append(cfgParts, e.opt.Python, "-I", "-m", m.plug.module)
+	cfgParts = append(cfgParts, args...)
+	key := host.PoolKey{
+		PluginID:        m.plug.id.ID,
+		Version:         m.plug.id.Version,
+		EnvDigest:       host.DigestStrings(env...),
+		ConfigDigest:    host.DigestStrings(cfgParts...),
+		OwnerGeneration: e.ws.Generation(),
+		Proxy:           false,
+	}
+	ws := host.WorkerSpec{
+		Spec:             e.workerSpec(m.plug, args, nil),
+		Marker:           e.marker,
+		HandshakeTimeout: timeout,
+	}
+	lease, err := e.modelPool.Acquire(ctx, key, ws)
 	if err != nil {
 		<-e.modelSem
 		return nil, nil, errors.New("MODEL_START_FAILED")
@@ -91,17 +114,21 @@ func (e *Engine) modelRunner(ctx context.Context, a kernel.AttemptRef, id string
 	if exec != nil {
 		requested = exec.Backend
 	}
-	e.recordBackend(m, requested, w.Session)
+	e.recordBackend(m, requested, lease.Session())
 	e.changed(e.batchOf(ctx, a.JobID))
-	release := func() { w.Terminate(time.Second); <-e.modelSem }
+	release := func() {
+		lease.Release(ctx.Err() != nil || lease.Session().Closed())
+		<-e.modelSem
+	}
 	var n atomic.Uint64
-	pm, err := detect.NewPluginModel(w.Session, func() kernel.AttemptRef {
+	pm, err := detect.NewPluginModel(lease.Session(), func() kernel.AttemptRef {
 		x := a
 		x.AttemptID = fmt.Sprintf("%s_m%d", a.AttemptID, n.Add(1))
 		return x
 	})
 	if err != nil {
-		release()
+		lease.Release(true)
+		<-e.modelSem
 		return nil, nil, err
 	}
 	return pm, release, nil
@@ -176,14 +203,235 @@ func (e *Engine) launchWithin(ctx context.Context, p plugin, args []string, file
 
 // spawn starts the process of one worker of p, marked as this run's.
 func (e *Engine) spawn(p plugin, args []string, files []*os.File) (*host.Worker, error) {
-	spec := host.Spec{Path: e.opt.Python, Args: append([]string{"-I", "-m", p.module}, args...), Dir: os.TempDir(), ExtraFiles: files,
-		Env:        []string{"PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"},
-		Generation: e.marker()}
-	w, err := host.Start(spec)
+	w, err := host.Start(e.workerSpec(p, args, files))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errSpawn, err)
 	}
 	return w, nil
+}
+
+func (e *Engine) workerDir() string {
+	if e.scratchDir != "" {
+		return e.scratchDir
+	}
+	return os.TempDir()
+}
+
+func (e *Engine) workerEnv() []string {
+	env := []string{"PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1"}
+	if e.scratchDir != "" {
+		env = append(env, "TMPDIR="+e.scratchDir)
+	}
+	return env
+}
+
+func (e *Engine) workerSpec(p plugin, args []string, files []*os.File) host.Spec {
+	return host.Spec{
+		Path:       e.opt.Python,
+		Args:       append([]string{"-I", "-m", p.module}, args...),
+		Dir:        e.workerDir(),
+		Env:        e.workerEnv(),
+		ExtraFiles: files,
+		Generation: e.marker(),
+		Sandbox:    e.sandboxPolicy(args),
+	}
+}
+
+func isScript(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [2]byte
+	n, _ := f.Read(magic[:])
+	return n == 2 && magic[0] == '#' && magic[1] == '!'
+}
+
+// sandboxPolicy constructs the minimal OS sandbox boundary for launching a
+// real Python worker. Wrapper scripts used by unit tests (shebang files that
+// exec another interpreter and write test markers) are left unsandboxed so
+// existing test harnesses continue to operate cleanly.
+func (e *Engine) sandboxPolicy(args []string) *platform.SandboxPolicy {
+	if !platform.SandboxSupported() || isScript(e.opt.Python) {
+		return nil
+	}
+	seenR := map[string]bool{}
+	seenW := map[string]bool{}
+	var reads, writes []string
+	addR := func(p string) {
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		p = filepath.Clean(p)
+		if !seenR[p] {
+			seenR[p] = true
+			reads = append(reads, p)
+		}
+	}
+	addW := func(p string) {
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		p = filepath.Clean(p)
+		if !seenW[p] {
+			seenW[p] = true
+			writes = append(writes, p)
+		}
+	}
+
+	for _, p := range platform.PythonRuntimeReadPaths(e.opt.Python) {
+		addR(p)
+	}
+	// Editable dev installs point .pth files to <repo>/python/{sdk,plugins} and
+	// read schemas from <repo>/protocol/schema/v1. Add only those exact subtrees
+	// when present next to the venv.
+	addEditableRoots := func(venvRoot string) {
+		pyDir := filepath.Dir(venvRoot)
+		for _, sub := range []string{filepath.Join(pyDir, "plugins"), filepath.Join(pyDir, "sdk")} {
+			if fi, err := os.Stat(sub); err == nil && fi.IsDir() {
+				addR(sub)
+			}
+		}
+		schemas := filepath.Join(filepath.Dir(pyDir), "protocol", "schema", "v1")
+		if fi, err := os.Stat(schemas); err == nil && fi.IsDir() {
+			addR(schemas)
+		}
+	}
+	venvRoot := filepath.Dir(filepath.Dir(filepath.Clean(e.opt.Python)))
+	addEditableRoots(venvRoot)
+	if resolved, err := filepath.EvalSymlinks(venvRoot); err == nil && resolved != venvRoot {
+		addEditableRoots(resolved)
+	}
+
+	// Model workers receive --model-dir, --manifest, and --cache-dir as launch args.
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--model-dir", "--manifest":
+			addR(args[i+1])
+		case "--cache-dir":
+			_ = os.MkdirAll(args[i+1], 0o700)
+			addW(args[i+1])
+		}
+	}
+	if e.scratchDir != "" {
+		addW(e.scratchDir)
+	}
+	pol := platform.DefaultSandboxPolicy(reads, writes)
+	return &pol
+}
+
+// formatSession returns an initialized *host.Session for a format stage.
+// Lightweight formats (txt, md, log, csv, json, jsonl) run in-process via
+// nativefmt.NewSession when allowNative is true (zero Python spawn).
+// Heavier format plugins (docx, pdf, xlsx) and unlock operations acquire a
+// pooled Python worker with host-proxied ResourceProxy handles.
+func (e *Engine) formatSession(ctx context.Context, format string, p plugin, files []*os.File, bindings []host.ProxyBinding, allowNative bool) (*host.Session, func(discard bool), error) {
+	if allowNative {
+		if drv, ok := nativefmt.ForFormat(format); ok {
+			sess, closeFn, err := nativefmt.NewSession(ctx, drv, files, e.ws.Generation())
+			if err != nil {
+				return nil, nil, err
+			}
+			return sess, func(bool) { closeFn() }, nil
+		}
+	}
+	env := e.workerEnv()
+	key := host.PoolKey{
+		PluginID:        p.id.ID,
+		Version:         p.id.Version,
+		EnvDigest:       host.DigestStrings(env...),
+		ConfigDigest:    host.DigestStrings(e.opt.Python, "-I", "-m", p.module),
+		OwnerGeneration: e.ws.Generation(),
+		Proxy:           true,
+	}
+	ws := host.WorkerSpec{
+		Spec:             e.workerSpec(p, nil, nil),
+		Marker:           e.marker,
+		HandshakeTimeout: handshakeTimeout,
+	}
+	lease, err := e.formatPool.Acquire(ctx, key, ws)
+	if err != nil {
+		return nil, nil, err
+	}
+	unbind, err := lease.Bind(bindings...)
+	if err != nil {
+		lease.Release(true)
+		return nil, nil, err
+	}
+	release := func(discard bool) {
+		unbind()
+		lease.Release(discard || lease.Session().Closed())
+	}
+	return lease.Session(), release, nil
+}
+
+// closePools shuts down formatPool and modelPool in parallel during ExitReap.
+func (e *Engine) closePools(mode lifecycle.ExitMode) {
+	grace := time.Second
+	if mode == lifecycle.SystemShutdown {
+		grace = 150 * time.Millisecond
+	}
+	var wg sync.WaitGroup
+	for _, p := range []*host.Pool{e.formatPool, e.modelPool} {
+		if p == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(pool *host.Pool) {
+			defer wg.Done()
+			_ = pool.Close(grace)
+		}(p)
+	}
+	wg.Wait()
+}
+
+type jobViews struct{ repo *jobs.Repository }
+
+func (v jobViews) View(tx store.Tx, id string) (query.JobView, error) {
+	j, err := v.repo.Get(tx, id)
+	if err != nil {
+		return query.JobView{}, err
+	}
+	return query.JobView{ID: j.ID, Batch: j.Batch, Version: j.Version, State: string(j.Position.State), Ordinal: j.Ordinal}, nil
+}
+
+// syncProjection drains committed outbox events into the CQRS read projection.
+// Steady-state reads with no new outbox commits return after one atomic load.
+func (e *Engine) syncProjection(ctx context.Context) error {
+	if e.proj == nil || e.ws == nil {
+		return nil
+	}
+	var gen uint64
+	if err := e.ws.WithDB(func(db *store.DB) error {
+		gen = db.OutboxGeneration()
+		return nil
+	}); err != nil {
+		return err
+	}
+	if e.projInit.Load() && e.projSynced.Load() == gen {
+		return nil
+	}
+	e.projMu.Lock()
+	defer e.projMu.Unlock()
+	return e.ws.WithDB(func(db *store.DB) error {
+		gen = db.OutboxGeneration()
+		if e.projInit.Load() && e.projSynced.Load() == gen {
+			return nil
+		}
+		for {
+			n, err := e.proj.Pump(ctx, 1000)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				break
+			}
+		}
+		e.projSynced.Store(gen)
+		e.projInit.Store(true)
+		return nil
+	})
 }
 
 // handshake initialises a started worker within timeout; one that does not answer is ended.

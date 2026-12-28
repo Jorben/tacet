@@ -70,6 +70,7 @@ func (e *Engine) close(mode lifecycle.ExitMode) error {
 		{Name: lifecycle.ExitStopDispatch, Run: func(context.Context) error {
 			e.queue.PauseDispatch(true)
 			e.stopProbe()
+			e.pv.stopPrefetch()
 			if mode == lifecycle.SystemShutdown {
 				// cancelled before the workers are reclaimed: a stage whose worker dies then ends as
 				// cancelled, which is not recorded, instead of as failed, which would be
@@ -89,6 +90,8 @@ func (e *Engine) close(mode lifecycle.ExitMode) error {
 		{Name: lifecycle.ExitCheckpoint, Run: e.recoverJobs},
 		{Name: lifecycle.ExitReap, Run: func(ctx context.Context) error {
 			e.probeStarted() // stopped by now: a probe worker already started is reaped, none starts later
+			e.closePools(mode)
+			e.pv.waitPrefetch()
 			n, err := e.reapWorkers()
 			if e.afterReap != nil {
 				e.afterReap(n)
@@ -217,7 +220,7 @@ func running(s jobs.State) bool {
 
 func (e *Engine) members(ctx context.Context, batch string) ([]jobs.Job, error) {
 	var out []jobs.Job
-	err := e.ws.Commit(ctx, func(tx store.Tx) error {
+	err := e.ws.Read(ctx, func(tx store.Tx) error {
 		for after := -1; ; {
 			page, err := e.jobs.Members(tx, batch, after, 200)
 			if err != nil {
@@ -272,13 +275,13 @@ func (e *Engine) pollIdle(ctx context.Context, batch string, preflightOnly bool)
 // confirmed reports whether the batch has been started (its snapshot is bound).
 func (e *Engine) confirmed(ctx context.Context, batch string) bool {
 	var ok bool
-	e.ws.Commit(ctx, func(tx store.Tx) error { _, err := e.jobs.SnapshotVersion(tx, batch); ok = err == nil; return nil })
+	e.ws.Read(ctx, func(tx store.Tx) error { _, err := e.jobs.SnapshotVersion(tx, batch); ok = err == nil; return nil })
 	return ok
 }
 
 func (e *Engine) hasGrant(ctx context.Context, batch string) bool {
 	var g bool
-	e.ws.Commit(ctx, func(tx store.Tx) error { r, err := getRun(tx, batch); g = err == nil && r.Grant; return nil })
+	e.ws.Read(ctx, func(tx store.Tx) error { r, err := getRun(tx, batch); g = err == nil && r.Grant; return nil })
 	return g
 }
 
@@ -441,8 +444,12 @@ func phaseOf(s jobs.State) verdict.Phase {
 
 // factsOf is the one place a stored task becomes verdict facts, for both front ends.
 func factsOf(j jobs.Job, pending int, granted bool) verdict.Facts {
-	f := verdict.Facts{Phase: phaseOf(j.Position.State), PluginQualified: true, CategoriesQualified: true, PendingExceptions: pending, PublishGranted: granted}
-	switch j.Position.State {
+	return factsOfState(j.Position.State, pending, granted)
+}
+
+func factsOfState(state jobs.State, pending int, granted bool) verdict.Facts {
+	f := verdict.Facts{Phase: phaseOf(state), PluginQualified: true, CategoriesQualified: true, PendingExceptions: pending, PublishGranted: granted}
+	switch state {
 	case jobs.ReadyToPublish, jobs.Publishing, jobs.Completed:
 		f.Validated, f.InputVerified = true, true
 	case jobs.Partial:
@@ -452,19 +459,19 @@ func factsOf(j jobs.Job, pending int, granted bool) verdict.Facts {
 }
 
 // fileStatus describes one file; only the rows that are shown pay for the counts.
-func (e *Engine) fileStatus(tx store.Tx, j jobs.Job, run Run, pending int, s verdict.Status) (FileStatus, error) {
-	m, err := getMember(tx, j.ID)
+func (e *Engine) fileStatus(tx store.Tx, jobID string, state jobs.State, run Run, pending int, s verdict.Status) (FileStatus, error) {
+	m, err := getMember(tx, jobID)
 	if err != nil {
 		return FileStatus{}, err
 	}
-	n, _ := e.fr.Count(tx, findings.Filter{Job: j.ID})
-	cats, _ := e.fr.CountByCategory(tx, findings.Filter{Job: j.ID})
-	fs := FileStatus{ID: j.ID, Name: m.Name, State: string(j.Position.State), Status: string(s), Detail: m.Detail, Format: m.Format, Pending: pending, Findings: n, Categories: cats}
+	n, _ := e.fr.Count(tx, findings.Filter{Job: jobID})
+	cats, _ := e.fr.CountByCategory(tx, findings.Filter{Job: jobID})
+	fs := FileStatus{ID: jobID, Name: m.Name, State: string(state), Status: string(s), Detail: m.Detail, Format: m.Format, Pending: pending, Findings: n, Categories: cats}
 	if pending > 0 {
-		fs.Confirm = awaitingConfirm(tx, j.ID)
+		fs.Confirm = awaitingConfirm(tx, jobID)
 	}
-	if j.Position.State == jobs.Completed || j.Position.State == jobs.Partial {
-		fs.Output, fs.Digest = outputName(m, j.Position.State == jobs.Partial), m.Candidate
+	if state == jobs.Completed || state == jobs.Partial {
+		fs.Output, fs.Digest = outputName(m, state == jobs.Partial), m.Candidate
 	}
 	return fs, nil
 }
@@ -474,19 +481,23 @@ func (e *Engine) Files(ctx context.Context, batch string, offset, limit int) ([]
 	if offset < 0 || limit <= 0 || limit > 200 {
 		return nil, ErrInvalid
 	}
+	if err := e.syncProjection(ctx); err != nil {
+		return nil, err
+	}
 	var out []FileStatus
-	err := e.ws.Commit(ctx, func(tx store.Tx) error {
+	err := e.ws.Read(ctx, func(tx store.Tx) error {
 		run, err := getRun(tx, batch)
 		if err != nil {
 			return ErrNotFound
 		}
-		page, err := e.jobs.Members(tx, batch, offset-1, limit)
+		page, err := e.proj.MembersTx(tx, batch, offset-1, "", limit)
 		if err != nil {
 			return err
 		}
-		for _, j := range page {
-			pending, _ := (exceptions.Repository{}).Open(tx, j.ID)
-			fs, err := e.fileStatus(tx, j, run, pending, verdict.Judge(factsOf(j, pending, run.Grant)))
+		for _, v := range page {
+			state := jobs.State(v.State)
+			pending, _ := (exceptions.Repository{}).Open(tx, v.ID)
+			fs, err := e.fileStatus(tx, v.ID, state, run, pending, verdict.Judge(factsOfState(state, pending, run.Grant)))
 			if err != nil {
 				return err
 			}
@@ -501,32 +512,71 @@ func (e *Engine) Status(ctx context.Context, batch string, limit int) (BatchStat
 	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
-	ms, err := e.members(ctx, batch)
-	if err != nil || len(ms) == 0 {
-		return BatchStatus{}, ErrNotFound
+	if err := e.syncProjection(ctx); err != nil {
+		return BatchStatus{}, err
 	}
-	st := BatchStatus{ID: batch, Total: len(ms), Counts: map[string]int{}}
+	st := BatchStatus{ID: batch, Counts: map[string]int{}}
+	var total int
+	var stateCounts map[string]int
 	var statuses []verdict.Status
-	err = e.ws.Commit(ctx, func(tx store.Tx) error {
+	err := e.ws.Read(ctx, func(tx store.Tx) error {
+		var err error
+		if stateCounts, err = e.proj.CountsTx(tx, batch); err != nil {
+			return err
+		}
+		for _, n := range stateCounts {
+			total += n
+		}
+		if total == 0 {
+			return ErrNotFound
+		}
+		page, err := e.proj.MembersTx(tx, batch, -1, "", limit)
+		if err != nil {
+			return err
+		}
+		st.Total = total
+		statuses = make([]verdict.Status, 0, total)
 		run, _ := getRun(tx, batch)
 		st.Kind = run.Kind
 		st.Authorized = run.Grant
-		for i, j := range ms {
-			pending, _ := (exceptions.Repository{}).Open(tx, j.ID)
-			s := verdict.Judge(factsOf(j, pending, run.Grant))
-			statuses = append(statuses, s)
-			st.Counts[string(s)]++
-			switch j.Position.State {
+		_, snapErr := e.jobs.SnapshotVersion(tx, batch)
+		st.Started = snapErr == nil
+		overrides := map[jobs.State][]verdict.Status{}
+		for _, v := range page {
+			state := jobs.State(v.State)
+			pending, _ := (exceptions.Repository{}).Open(tx, v.ID)
+			s := verdict.Judge(factsOfState(state, pending, run.Grant))
+			base := verdict.Judge(factsOfState(state, 0, run.Grant))
+			if s != base {
+				overrides[state] = append(overrides[state], s)
+			}
+			fs, err := e.fileStatus(tx, v.ID, state, run, pending, s)
+			if err != nil {
+				return err
+			}
+			st.Files = append(st.Files, fs)
+		}
+		for rawState, count := range stateCounts {
+			if count <= 0 {
+				continue
+			}
+			state := jobs.State(rawState)
+			switch state {
 			case jobs.Preflighting, jobs.Queued, jobs.ExtractingDetecting, jobs.Resolving,
 				jobs.Exporting, jobs.Validating, jobs.Publishing:
-				st.Active++
+				st.Active += count
 			}
-			if i < limit {
-				fs, err := e.fileStatus(tx, j, run, pending, s)
-				if err != nil {
-					return err
+			for _, ov := range overrides[state] {
+				statuses = append(statuses, ov)
+				st.Counts[string(ov)]++
+				count--
+			}
+			if count > 0 {
+				base := verdict.Judge(factsOfState(state, 0, run.Grant))
+				st.Counts[string(base)] += count
+				for i := 0; i < count; i++ {
+					statuses = append(statuses, base)
 				}
-				st.Files = append(st.Files, fs)
 			}
 		}
 		return nil
@@ -534,17 +584,19 @@ func (e *Engine) Status(ctx context.Context, batch string, limit int) (BatchStat
 	if err != nil {
 		return BatchStatus{}, err
 	}
-	st.Started = e.confirmed(ctx, batch)
-	st.Parked = st.Started && allWaitForPerson(ms, st.Authorized)
+	st.Parked = st.Started && allStatesWaitForPerson(stateCounts, st.Authorized)
 	sum := verdict.Summarize(statuses)
 	st.Phase, st.Delivered, st.ExitCode = string(sum.Phase), sum.Delivered, verdict.ExitCode(statuses)
-	st.Truncated = len(ms) > len(st.Files)
+	st.Truncated = total > len(st.Files)
 	return st, nil
 }
 
-func allWaitForPerson(ms []jobs.Job, autoPublish bool) bool {
-	for _, j := range ms {
-		if !j.Position.State.WaitsForPerson(autoPublish) {
+func allStatesWaitForPerson(stateCounts map[string]int, autoPublish bool) bool {
+	for rawState, count := range stateCounts {
+		if count <= 0 {
+			continue
+		}
+		if !jobs.State(rawState).WaitsForPerson(autoPublish) {
 			return false
 		}
 	}
@@ -635,7 +687,7 @@ func (e *Engine) Findings(ctx context.Context, job string, after int64, limit in
 		limit = findings.MaxPage
 	}
 	var out []Finding
-	err := e.ws.Commit(ctx, func(tx store.Tx) error {
+	err := e.ws.Read(ctx, func(tx store.Tx) error {
 		page, err := e.fr.Page(tx, findings.Filter{Job: job}, after, limit)
 		if err != nil {
 			return err
@@ -1025,6 +1077,7 @@ func (e *Engine) Subscribe(fn func(batch string)) func() {
 }
 
 func (e *Engine) changed(batch string) {
+	_ = e.syncProjection(context.Background())
 	e.mu.Lock()
 	fns := make([]func(string), 0, len(e.listeners))
 	for _, f := range e.listeners {
@@ -1038,7 +1091,7 @@ func (e *Engine) changed(batch string) {
 
 func (e *Engine) batchOf(ctx context.Context, job string) string {
 	var b string
-	e.ws.Commit(ctx, func(tx store.Tx) error { m, _ := getMember(tx, job); b = m.Batch; return nil })
+	e.ws.Read(ctx, func(tx store.Tx) error { m, _ := getMember(tx, job); b = m.Batch; return nil })
 	return b
 }
 
@@ -1078,7 +1131,7 @@ func (e *Engine) Document(ctx context.Context, job string, after, limit int) ([]
 		return nil, ErrNotFound
 	}
 	var out []DocUnit
-	err = e.ws.Commit(ctx, func(tx store.Tx) error {
+	err = e.ws.Read(ctx, func(tx store.Tx) error {
 		attempt, ok, err := e.units.Sealed(tx, job)
 		if err != nil || !ok {
 			return err
@@ -1295,7 +1348,7 @@ func (e *Engine) AddManual(ctx context.Context, job string, seq, start, end int,
 // Unfinished lists the batches that are not finished as a status each, oldest first.
 func (e *Engine) Unfinished(ctx context.Context) ([]BatchStatus, error) {
 	var ids []string
-	if err := e.ws.Commit(ctx, func(tx store.Tx) error {
+	if err := e.ws.Read(ctx, func(tx store.Tx) error {
 		bs, err := e.jobs.Unfinished(tx)
 		for _, b := range bs {
 			ids = append(ids, b.ID)
@@ -1340,7 +1393,7 @@ func (e *Engine) recordStart(ctx context.Context, r StartRequest) error {
 
 func (e *Engine) startPending(ctx context.Context, batch string) bool {
 	var p bool
-	e.ws.Commit(ctx, func(tx store.Tx) error { r, err := getRun(tx, batch); p = err == nil && r.Pending != ""; return nil })
+	e.ws.Read(ctx, func(tx store.Tx) error { r, err := getRun(tx, batch); p = err == nil && r.Pending != ""; return nil })
 	return p
 }
 

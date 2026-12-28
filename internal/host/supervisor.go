@@ -28,6 +28,10 @@ type Spec struct {
 	// environment, so Terminate (and a later startup scan of the previous
 	// generation) also reclaims a descendant that escaped the process group.
 	Generation string
+	// Sandbox, when non-nil and enforced by the host platform
+	// (platform.SandboxSupported()), restricts filesystem, process-exec, and
+	// network access of the worker via platform.ApplySandbox before StartTree.
+	Sandbox *platform.SandboxPolicy
 }
 
 // Worker is a started plugin process, its protocol Session and tree handle.
@@ -77,6 +81,11 @@ func Start(spec Spec) (*Worker, error) {
 	if spec.Generation != "" {
 		if err := platform.Mark(cmd, spec.Generation); err != nil {
 			return nil, ErrSupervisorSpec
+		}
+	}
+	if spec.Sandbox != nil && platform.SandboxSupported() {
+		if err := platform.ApplySandbox(cmd, *spec.Sandbox); err != nil {
+			return nil, err
 		}
 	}
 	// A descendant that escaped the group can keep the stderr pipe open after the

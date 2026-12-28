@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jorben/tacet/internal/findings"
+	"github.com/jorben/tacet/internal/host"
 	"github.com/jorben/tacet/internal/jobs"
 	"github.com/jorben/tacet/internal/kernel"
 	"github.com/jorben/tacet/internal/preview"
@@ -29,17 +30,24 @@ const (
 )
 
 // previewState is what the engine keeps for page previews: which jobs have a preview
-// running (for admission) and the bounded cache of rendered pages. Pages live in memory
-// only and are served once decrypted by the host, never written to a user-visible place.
+// running (for admission), the bounded cache of rendered pages, and bounded async
+// prefetch of page+1. Pages live in memory only and are served once decrypted by
+// the host, never written to a user-visible place.
 type previewState struct {
-	mu      sync.Mutex
-	running map[string]string // job -> attempt id of the preview in progress
-	byKey   map[string]string // cache key -> token
-	images  map[string]*cached
-	order   []string // tokens, oldest first
-	bytes   int
-	pager   *preview.Pager
-	jobLock map[string]*sync.Mutex
+	mu             sync.Mutex
+	running        map[string]string // job -> attempt id of the preview in progress
+	byKey          map[string]string // cache key -> token
+	images         map[string]*cached
+	order          []string // tokens, oldest first
+	bytes          int
+	pager          *preview.Pager
+	jobLock        map[string]*sync.Mutex
+	prefetchCtx    context.Context
+	prefetchCancel context.CancelFunc
+	prefetchSem    chan struct{}
+	prefetching    map[string]struct{}
+	prefetchClosed bool
+	prefetchWG     sync.WaitGroup
 }
 
 type cached struct {
@@ -53,7 +61,41 @@ func newPreviewState() (*previewState, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &previewState{running: map[string]string{}, byKey: map[string]string{}, images: map[string]*cached{}, pager: p, jobLock: map[string]*sync.Mutex{}}, nil
+	pctx, pcancel := context.WithCancel(context.Background())
+	return &previewState{
+		running:        map[string]string{},
+		byKey:          map[string]string{},
+		images:         map[string]*cached{},
+		pager:          p,
+		jobLock:        map[string]*sync.Mutex{},
+		prefetchCtx:    pctx,
+		prefetchCancel: pcancel,
+		prefetchSem:    make(chan struct{}, 1),
+		prefetching:    map[string]struct{}{},
+	}, nil
+}
+
+// stopPrefetch cancels any in-flight or queued page+1 prefetch and prevents new
+// prefetch goroutines from starting. Safe to call multiple times or on nil.
+func (p *previewState) stopPrefetch() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.prefetchClosed = true
+	cancel := p.prefetchCancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// waitPrefetch blocks until all started prefetch goroutines have exited.
+func (p *previewState) waitPrefetch() {
+	if p == nil {
+		return
+	}
+	p.prefetchWG.Wait()
 }
 
 // versions is the workspace's view of which attempt of a job is current. A page preview is
@@ -146,7 +188,8 @@ func (e *Engine) PreviewImage(token string) ([]byte, bool) {
 func allowedPreviewDPI(d int) bool { return d == 72 || d == 100 || d == 150 }
 
 // PagePreview renders one page of a file waiting for review or publication, with the place
-// of every candidate on it. Only PDF has pages.
+// of every candidate on it. Only PDF has pages. On success it triggers a bounded
+// background prefetch of page+1 (when within the page count) into the 96 MiB cache.
 func (e *Engine) PagePreview(ctx context.Context, job string, page, dpi int) (PagePreview, error) {
 	if page < 1 || page > 100000 {
 		return PagePreview{}, ErrInvalid
@@ -157,16 +200,72 @@ func (e *Engine) PagePreview(ctx context.Context, job string, page, dpi int) (Pa
 	if !allowedPreviewDPI(dpi) {
 		return PagePreview{}, ErrInvalid
 	}
+	pp, err := e.renderPage(ctx, job, page, dpi)
+	if err != nil {
+		return PagePreview{}, err
+	}
+	if pp.Pages > 0 && page < pp.Pages {
+		e.schedulePrefetch(job, page+1, dpi)
+	}
+	return pp, nil
+}
+
+// schedulePrefetch queues a bounded background render of page into e.pv's cache.
+// At most one prefetch runs at a time across the engine, duplicate (job,page,dpi)
+// requests are coalesced, and Close/CloseForSystem cancels and awaits it cleanly.
+func (e *Engine) schedulePrefetch(job string, page, dpi int) {
+	if e.pv == nil || page < 1 || page > 100000 {
+		return
+	}
+	dedupe := fmt.Sprintf("%s|%d|%d", job, page, dpi)
+	e.pv.mu.Lock()
+	if e.pv.prefetchClosed {
+		e.pv.mu.Unlock()
+		return
+	}
+	if _, dup := e.pv.prefetching[dedupe]; dup {
+		e.pv.mu.Unlock()
+		return
+	}
+	e.pv.prefetching[dedupe] = struct{}{}
+	pctx := e.pv.prefetchCtx
+	e.pv.prefetchWG.Add(1)
+	e.pv.mu.Unlock()
+
+	go func() {
+		defer e.pv.prefetchWG.Done()
+		defer func() {
+			e.pv.mu.Lock()
+			delete(e.pv.prefetching, dedupe)
+			e.pv.mu.Unlock()
+		}()
+		select {
+		case e.pv.prefetchSem <- struct{}{}:
+			defer func() { <-e.pv.prefetchSem }()
+		case <-pctx.Done():
+			return
+		}
+		if pctx.Err() != nil {
+			return
+		}
+		_, _ = e.renderPage(pctx, job, page, dpi)
+	}()
+}
+
+func (e *Engine) renderPage(ctx context.Context, job string, page, dpi int) (PagePreview, error) {
 	mu := e.pv.lock(job)
 	mu.Lock()
 	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return PagePreview{}, err
+	}
 
 	var m Member
 	var j jobs.Job
 	var fs []findings.Finding
 	var eff map[int64]review.Applied
 	var units []unitRef
-	if err := e.ws.Commit(ctx, func(tx store.Tx) error {
+	if err := e.ws.Read(ctx, func(tx store.Tx) error {
 		var err error
 		if m, err = getMember(tx, job); err != nil {
 			return ErrNotFound
@@ -269,13 +368,20 @@ func (e *Engine) PagePreview(ctx context.Context, job string, page, dpi int) (Pa
 	}
 	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	w, err := e.launch(rctx, plug, files)
+	sess, release, err := e.formatSession(rctx, m.Format, plug, files, []host.ProxyBinding{
+		{Handle: wires[0].Handle, File: files[0], Access: host.ProxyRead},
+		{Handle: wires[1].Handle, File: files[1], Access: host.ProxyWrite},
+	}, false)
 	if err != nil {
+		if ctx.Err() != nil {
+			return PagePreview{}, ctx.Err()
+		}
 		return PagePreview{}, errors.New("PLUGIN_START_FAILED")
 	}
-	defer w.Terminate(time.Second)
+	discard := true
+	defer func() { release(discard) }()
 	var png []byte
-	res, err := e.pv.pager.Render(rctx, w.Session, a, wires[0], wires[1], page, dpi, marks, func() (int64, error) {
+	res, err := e.pv.pager.Render(rctx, sess, a, wires[0], wires[1], page, dpi, marks, func() (int64, error) {
 		var rerr error
 		png, rerr = out.ReadBack(preview.MaxPNG)
 		return int64(len(png)), rerr
@@ -283,6 +389,7 @@ func (e *Engine) PagePreview(ctx context.Context, job string, page, dpi int) (Pa
 	if err != nil {
 		return PagePreview{}, err
 	}
+	discard = rctx.Err() != nil
 	pp := PagePreview{Job: job, Page: res.Page, Pages: res.Pages, Width: res.WidthPx, Height: res.HeightPx}
 	for _, b := range res.Boxes {
 		pp.Boxes = append(pp.Boxes, PreviewBox{Finding: mustInt(b.ID), Rect: b.Rect})

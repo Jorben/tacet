@@ -222,6 +222,12 @@ func defaultPoolStart(ctx context.Context, key PoolKey, ws WorkerSpec) (*PooledW
 	spec.Args = append([]string(nil), spec.Args...)
 	spec.Env = append([]string(nil), spec.Env...)
 	spec.ExtraFiles = append([]*os.File(nil), spec.ExtraFiles...)
+	if spec.Sandbox != nil {
+		cp := *spec.Sandbox
+		cp.ReadPaths = append([]string(nil), cp.ReadPaths...)
+		cp.WritePaths = append([]string(nil), cp.WritePaths...)
+		spec.Sandbox = &cp
+	}
 	if ws.Marker != nil {
 		spec.Generation = ws.Marker()
 	}
