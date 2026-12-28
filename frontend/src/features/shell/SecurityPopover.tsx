@@ -58,13 +58,11 @@ function sandboxSummary(state: LoadState): { tag: string; text: string; detail: 
   };
 }
 
-function formatEventTime(ts: string | number | undefined): string {
-  if (ts == null || ts === "") return "";
-  if (typeof ts === "number") {
-    const d = new Date(ts > 1e12 ? ts : ts * 1000);
-    if (!Number.isNaN(d.getTime())) return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  }
-  return String(ts);
+function formatEventTime(ts: number | undefined): string {
+  if (!ts || !Number.isFinite(ts)) return "";
+  const d = new Date(ts > 1e12 ? ts : ts * 1000);
+  if (!Number.isNaN(d.getTime())) return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return "";
 }
 
 /** Local security & privacy transparency card toggled from the title-bar shield button. */

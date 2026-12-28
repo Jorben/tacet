@@ -30,7 +30,7 @@ function BatchPreviewModal({
 }) {
   const liveJobs = (batch as Partial<Batch>).live?.jobs;
   const [selected, setSelected] = useState<number>(0);
-  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ text: string; truncated: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
 
   const file = exported[selected] ?? exported[0];
@@ -54,23 +54,23 @@ function BatchPreviewModal({
     const ext = extEngine();
     if (jobId && ext?.outputPreview && isTextFormat(file.ext)) {
       setLoading(true);
-      setPreviewText(null);
+      setPreview(null);
       void ext
         .outputPreview(jobId)
         .then((raw) => {
           if (!alive) return;
           const p = normalizeOutputPreview(raw);
-          setPreviewText(p.text || null);
+          setPreview(p.previewable && p.text ? { text: p.text, truncated: !!p.truncated } : null);
           setLoading(false);
         })
         .catch(() => {
           if (!alive) return;
-          setPreviewText(null);
+          setPreview(null);
           setLoading(false);
         });
     } else {
       setLoading(false);
-      setPreviewText(null);
+      setPreview(null);
     }
     return () => {
       alive = false;
@@ -80,10 +80,12 @@ function BatchPreviewModal({
   if (!open) return null;
 
   const copyCurrent = async () => {
-    if (!previewText) return;
+    if (!preview?.text) return;
     try {
-      const ok = await copyToClipboard(previewText);
-      toast(ok ? "已复制脱敏文本" : "复制失败，请手动选中复制");
+      const ok = await copyToClipboard(preview.text);
+      if (!ok) toast("复制失败，请手动选中复制");
+      else if (preview.truncated) toast("已复制脱敏文本（仅前段，全文请查看导出文件）");
+      else toast("已复制脱敏文本");
     } catch (err) {
       toast(errorText(err));
     }
@@ -136,12 +138,20 @@ function BatchPreviewModal({
                 )}
               </div>
               {loading && <div className="op-empty muted">正在读取已验证导出文本…</div>}
-              {!loading && previewText && (
-                <pre className="op-pre" data-op="text">
-                  {previewText}
-                </pre>
+              {!loading && preview && (
+                <>
+                  {preview.truncated && (
+                    <div className="op-bar">
+                      <span className="muted sm">来自已验证导出文件（只读）</span>
+                      <Pill tone="warn">仅展示前段内容</Pill>
+                    </div>
+                  )}
+                  <pre className="op-pre" data-op="text">
+                    {preview.text}
+                  </pre>
+                </>
               )}
-              {!loading && !previewText && (
+              {!loading && !preview && (
                 <div className="op-summary">
                   <div className="op-summary-ic">
                     <Icon name="check" size={18} strokeWidth={2.2} />
@@ -159,7 +169,7 @@ function BatchPreviewModal({
         <div className="op-foot">
           <span className="muted sm">只读预览 · 原文件保持未修改</span>
           <div className="op-foot-acts">
-            {previewText && (
+            {preview && (
               <Button icon="copy" onClick={() => void copyCurrent()}>
                 复制脱敏文本
               </Button>

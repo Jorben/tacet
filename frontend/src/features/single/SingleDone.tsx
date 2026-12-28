@@ -39,7 +39,7 @@ export function SingleDone({ single, onManifest }: { single: Single; onManifest:
       let truncated = false;
       if (single.live?.job && ext?.outputPreview) {
         const res = normalizeOutputPreview(await ext.outputPreview(single.live.job));
-        text = res.text ?? "";
+        text = res.previewable ? res.text : "";
         truncated = !!res.truncated;
         if (!text) {
           toast("未能读取已验证的导出文本，请打开所在位置查看");

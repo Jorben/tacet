@@ -1,6 +1,6 @@
 import { Application, Browser, Events, System, Window } from "@wailsio/runtime";
 import * as G from "../../bindings/github.com/jorben/tacet/internal/gui/service";
-import type { EngineBatchGroupDecisionResult, EngineBatchValueGroup, EngineCategory, EngineModelRuntime, EngineOutputPreview, EnginePlugin, EngineQuickTextResult, EngineSecurityInfo, EngineSettings, ConfigItem, ConfigVersion, EnginePresetTest, EngineBatch, EnginePagePreview, EngineFile, EngineService, EngineUndoResult, HostKind, TacetService } from "./types";
+import type { EngineBatchValueGroup, EngineCategory, EngineModelRuntime, EnginePlugin, EngineSettings, ConfigItem, ConfigVersion, EnginePresetTest, EngineBatch, EnginePagePreview, EngineFile, EngineService, EngineUndoResult, HostKind, TacetService } from "./types";
 
 /** Must match internal/gui/window.go EventCloseRequested. */
 export const EVENT_CLOSE_REQUESTED = "tacet:close-requested";
@@ -73,11 +73,11 @@ const engine: EngineService = {
   skip: (job) => G.SkipFile(job),
   addManual: (job, seq, start, end, category) => G.AddManualRedaction(job, seq, start, end, category),
   withdrawManual: (job, finding) => G.WithdrawManualRedaction(job, finding),
-  securityInfo: () => G.SecurityInfo() as Promise<EngineSecurityInfo>,
+  securityInfo: () => G.SecurityInfo(),
   async batchGroups(batch) { return ((await G.BatchGroups(batch)) ?? []) as EngineBatchValueGroup[]; },
-  decideBatchGroup: (batch, groupKey, keep) => G.DecideBatchGroup(batch, groupKey, keep) as Promise<EngineBatchGroupDecisionResult>,
-  redactText: (text, preset) => G.RedactText(text, preset ?? "") as Promise<EngineQuickTextResult>,
-  outputPreview: (job) => G.OutputPreview(job) as Promise<EngineOutputPreview>,
+  decideBatchGroup: (batch, groupKey, keep) => G.DecideBatchGroup(batch, groupKey, keep),
+  redactText: (text, preset) => G.RedactText(text, preset ?? ""),
+  outputPreview: (job) => G.OutputPreview(job),
   onBatchChanged(handler) { return Events.On(EVENT_BATCH_CHANGED, (e) => handler(payload<EngineBatch>(e))); },
   onFilesDropped(handler) { return Events.On(EVENT_FILES_DROPPED, (e) => handler(payload<string[]>(e))); },
 };

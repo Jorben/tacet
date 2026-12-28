@@ -238,22 +238,27 @@ export function QuickTextModal({ open, initialText, initialPreset, onClose }: Qu
   const hits: QuickHit[] = useMemo(() => {
     if (liveMatchesCurrent && liveResult.data.findings) {
       return dedupeHits(
-        liveResult.data.findings.map((f) => {
-          const val = f.text || text.slice(f.start, f.end);
-          return {
-            key: `${f.start}:${f.end}:${f.category}`,
-            start: f.start,
-            end: f.end,
-            category: f.category,
-            label: categoryName(categories, f.category),
-            text: val,
-            replacement:
-              f.replacement ||
-              (f.action === "ph"
-                ? categoryPlaceholder(categories, f.category)
-                : replacementFor(preset, f.category, val, categories)),
-          };
-        }),
+        liveResult.data.findings
+          .filter((f) => f.action !== "keep")
+          .map((f) => {
+            const val = f.text || text.slice(f.start, f.end);
+            const replacement =
+              f.action === "delete"
+                ? ""
+                : f.replacement ||
+                  (f.action === "placeholder" || f.action === "ph"
+                    ? categoryPlaceholder(categories, f.category)
+                    : replacementFor(preset, f.category, val, categories));
+            return {
+              key: `${f.start}:${f.end}:${f.category}`,
+              start: f.start,
+              end: f.end,
+              category: f.category,
+              label: categoryName(categories, f.category),
+              text: val,
+              replacement,
+            };
+          }),
       );
     }
     return localHits;
@@ -261,7 +266,7 @@ export function QuickTextModal({ open, initialText, initialPreset, onClose }: Qu
 
   const redactedText = useMemo(() => {
     if (!text) return "";
-    if (liveMatchesCurrent && keptKeys.size === 0 && liveResult.data.redactedText) {
+    if (liveMatchesCurrent && keptKeys.size === 0) {
       return liveResult.data.redactedText;
     }
     return buildRedactedText(text, hits, keptKeys);
