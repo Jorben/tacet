@@ -6,6 +6,7 @@ import { fmt } from "../../domain/format";
 import type { Batch, ExceptionGroup } from "../../domain/types";
 import { openModal } from "../../overlay/store";
 import { Button, Empty, Icon, IconButton, SectionTitle } from "../../ui";
+import { BatchValueGroups } from "./BatchValueGroups";
 
 function ExceptionGroupRow({ batch, group: g }: { batch: Batch; group: ExceptionGroup }) {
   const mem = groupMembers(batch, g);
@@ -47,7 +48,7 @@ function ExceptionGroupRow({ batch, group: g }: { batch: Batch; group: Exception
   );
 }
 
-/** What waits for the user: exception groups, files to publish, and what has been decided. */
+/** What waits for the user: exception groups, same-value batch actions, files to publish, and what has been decided. */
 export function TodoTab({ batch: B }: { batch: Batch }) {
   const c = countFiles(B.files);
   const open = openGroups(B);
@@ -89,6 +90,7 @@ export function TodoTab({ batch: B }: { batch: Batch }) {
       {open.map((g) => (
         <ExceptionGroupRow key={g.id} batch={B} group={g} />
       ))}
+      <BatchValueGroups batch={B} />
       {!open.length && !awaitingPublish && <Empty mark>暂时没有需要你处理的</Empty>}
       {decided.length > 0 && (
         <>

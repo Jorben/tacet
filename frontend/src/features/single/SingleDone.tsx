@@ -1,16 +1,59 @@
+import { useCallback, useState } from "react";
+import { errorText } from "../../actions/live";
 import { goTo } from "../../actions/navigation";
 import { revealOutput } from "../../actions/single";
 import { outputName } from "../../domain/format";
 import { keptImageCount, redactedCount } from "../../domain/single";
 import type { Single } from "../../domain/types";
+import { toast } from "../../overlay/store";
+import { useAppState } from "../../store";
 import { Button, Center, Icon, LinkButton, ResultCard } from "../../ui";
+import {
+  copyToClipboard,
+  extEngine,
+  isTextFormat,
+  normalizeOutputPreview,
+  renderDemoRedactedText,
+} from "../shared/extEngine";
+import { OutputPreviewModal } from "./OutputPreviewModal";
 
 /** A single file has been exported. Also shows archived results from “最近”. */
 export function SingleDone({ single, onManifest }: { single: Single; onManifest: () => void }) {
+  const categories = useAppState((s) => s.categories);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const closePreview = useCallback(() => setPreviewOpen(false), []);
+
   const red = redactedCount(single);
   const kept = single.hits.length - red;
   const keptImages = keptImageCount(single);
   const partial = keptImages > 0;
+  const textBased = isTextFormat(single.ext);
+
+  const handleCopyText = async () => {
+    if (copying) return;
+    setCopying(true);
+    try {
+      let text = "";
+      const ext = extEngine();
+      if (single.live?.job && ext?.outputPreview) {
+        const res = normalizeOutputPreview(await ext.outputPreview(single.live.job));
+        text = res.text ?? "";
+      }
+      if (!text) text = renderDemoRedactedText(single, categories);
+      if (!text) {
+        toast("未能读取导出文本内容");
+        return;
+      }
+      const ok = await copyToClipboard(text);
+      toast(ok ? "已复制脱敏文本" : "复制失败，请手动在预览中复制");
+    } catch (err) {
+      toast(errorText(err));
+    } finally {
+      setCopying(false);
+    }
+  };
+
   return (
     <Center>
       <ResultCard
@@ -34,14 +77,29 @@ export function SingleDone({ single, onManifest }: { single: Single; onManifest:
           <Button variant="primary" icon="folder" onClick={revealOutput}>
             打开所在位置
           </Button>
-          <Button icon="list" onClick={onManifest}>
+          {textBased ? (
+            <Button icon="copy" disabled={copying} onClick={() => void handleCopyText()}>
+              {copying ? "读取中…" : "复制脱敏文本"}
+            </Button>
+          ) : (
+            <Button icon="eye" onClick={() => setPreviewOpen(true)}>
+              预览最终成品
+            </Button>
+          )}
+        </div>
+        <div className="acts acts-sec">
+          {textBased && (
+            <Button className="done-sec-btn" variant="ghost" icon="eye" onClick={() => setPreviewOpen(true)}>
+              预览最终成品
+            </Button>
+          )}
+          <Button className="done-sec-btn" variant="ghost" icon="list" onClick={onManifest}>
             查看清单
           </Button>
-        </div>
-        <div className="acts" style={{ marginTop: 8 }}>
           <LinkButton onClick={() => goTo("home")}>再处理一份</LinkButton>
         </div>
       </ResultCard>
+      <OutputPreviewModal open={previewOpen} single={single} onClose={closePreview} />
     </Center>
   );
 }

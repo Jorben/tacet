@@ -1,3 +1,4 @@
+import { useCallback, useRef, useState } from "react";
 import { showModels } from "../../actions/models";
 import { requestClose } from "../../actions/window";
 import { getService } from "../../services";
@@ -5,6 +6,7 @@ import { useAppState } from "../../store";
 import { Button, Icon } from "../../ui";
 import { tip } from "../../ui/tip";
 import { backTarget, windowTitle } from "./chrome";
+import { SecurityPopover } from "./SecurityPopover";
 
 export function TitleBar() {
   const host = getService().host;
@@ -15,6 +17,9 @@ export function TitleBar() {
   const navStack = useAppState((s) => s.navStack);
   const noModel = useAppState((s) => s.models.length > 0 && s.models.every((m) => m.status === "missing"));
   const downloading = useAppState((s) => s.models.some((m) => m.status === "downloading"));
+  const [secOpen, setSecOpen] = useState(false);
+  const shieldRef = useRef<HTMLButtonElement>(null);
+  const closeSec = useCallback(() => setSecOpen(false), []);
   const chrome = { view, single, batch, historyResult, navStack };
   const title = windowTitle(chrome);
   const back = backTarget(chrome);
@@ -44,10 +49,22 @@ export function TitleBar() {
           <Icon name="cpu" size={13} />
           <span>模型待下载</span>
         </Button>
-        <span id="networkState" className="ib" tabIndex={0} aria-label={network} {...tip(network, { align: "end" })}>
+        <button
+          ref={shieldRef}
+          type="button"
+          id="networkState"
+          className={secOpen ? "ib sec-btn on" : "ib sec-btn"}
+          aria-label={network}
+          aria-expanded={secOpen}
+          aria-haspopup="dialog"
+          aria-controls="securityPopover"
+          onClick={() => setSecOpen((v) => !v)}
+          {...(secOpen ? {} : tip(network, { align: "end" }))}
+        >
           <Icon name="shield" size={16} />
-        </span>
+        </button>
       </div>
+      <SecurityPopover open={secOpen} downloading={downloading} anchorRef={shieldRef} onClose={closeSec} />
     </header>
   );
 }
