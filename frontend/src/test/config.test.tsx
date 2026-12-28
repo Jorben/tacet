@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { getState, store } from "../store";
-import { $, $$, button, buttons, click, go, key, mountApp, pick, press, tick, type as typeInto, win } from "./helpers";
+import { $, $$, button, buttons, click, go, key, menuTexts, mountApp, pick, press, tick, type as typeInto, win } from "./helpers";
 
 beforeAll(mountApp);
 beforeEach(() => {
@@ -220,6 +220,59 @@ describe("方案", () => {
     press("去插件页安装", ".guide-card");
     expect(getState().view).toBe("plugins");
     act(() => store.update((d) => { d.models = models; }));
+  });
+
+  it("实时效果预览：随类别处理、检测方式与涂抹样式即时更新，并可快捷切换涂抹样式", () => {
+    go("presets");
+    press("复制");
+    const token = (cat: string) => $(`.scheme-pv [data-preview-cat="${cat}"]`)!;
+    expect(token("person").dataset.previewTreatment).toBe("mask");
+    expect(token("phone").dataset.previewTreatment).toBe("mask");
+    expect(token("id_number").dataset.previewTreatment).toBe("mask");
+    expect(token("email").dataset.previewTreatment).toBe("mask");
+    // Switch phone to placeholder and email to off.
+    click(treatments("电话")[1]!);
+    expect(token("phone").dataset.previewTreatment).toBe("ph");
+    expect(token("phone").textContent).toBe("[手机号]");
+    click(treatments("邮箱")[2]!);
+    expect(token("email").dataset.previewTreatment).toBe("off");
+    expect(token("email").textContent).toBe("zhangyt@example.com");
+    // Switch to rules-only: person is no longer detected so preview reflects plaintext truthfully.
+    press("仅规则");
+    expect(token("person").dataset.previewTreatment).toBe("off");
+    expect(token("person").textContent).toBe("张雨桐");
+    // Quick redact style picker updates global redact style immediately and can jump to settings.
+    press("涂抹样式：纯黑", ".scheme-pv");
+    expect(menuTexts()).toContain("马赛克");
+    expect(menuTexts()).toContain("更多样式（设置）");
+    pick("马赛克");
+    expect(getState().settings.redact).toBe("mosaic");
+    expect(document.documentElement.dataset.redact).toBe("mosaic");
+    expect($(".scheme-pv")!.textContent).toContain("涂抹样式：马赛克");
+    press("涂抹样式：马赛克", ".scheme-pv");
+    pick("更多样式（设置）");
+    expect(getState().view).toBe("settings");
+    act(() => store.update((d) => { d.settings.redact = "black"; }));
+  });
+
+  it("最低置信度显示通俗档位标签（严格 / 平衡 / 宽松）与数值", () => {
+    go("presets");
+    press("复制");
+    expect(rowControl("最低置信度").textContent).toContain("平衡 · 推荐");
+    expect(rowControl("最低置信度").textContent).toContain("0.50");
+    click(rowControl("最低置信度"));
+    expect(menuTexts()).toContain("严格 · 宁可多涂 · 0.30");
+    expect(menuTexts()).toContain("平衡 · 推荐 · 0.50");
+    expect(menuTexts()).toContain("宽松 · 减少误报 · 0.80");
+    pick("0.30");
+    expect(rowControl("最低置信度").textContent).toContain("严格 · 宁可多涂");
+    expect(rowControl("最低置信度").textContent).toContain("0.30");
+    expect(win()).not.toContain("可能漏检");
+    click(rowControl("最低置信度"));
+    pick("0.80");
+    expect(rowControl("最低置信度").textContent).toContain("宽松 · 减少误报");
+    expect(rowControl("最低置信度").textContent).toContain("0.80");
+    expect(win()).toContain("可能漏检");
   });
 
   it("选择同一模型保持已设置的置信度", () => {

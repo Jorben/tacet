@@ -4,7 +4,7 @@ import { isLive, pickAndTake } from "../../actions/live";
 import { Icon } from "../../ui";
 import { openHomePresetMenu } from "./homeMenus";
 
-const FORMATS = ["DOCX", "PDF", "TXT", "CSV", "JSONL"];
+const FORMATS = ["DOCX", "PDF", "XLSX", "TXT", "MD", "CSV", "JSON"];
 
 export const toIncoming = (files: FileList | File[]): IncomingFile[] => [...files].map((f) => ({ name: f.name, size: f.size }));
 
@@ -55,7 +55,7 @@ export function DropZone({ compact, preset }: { compact: boolean; preset: string
         id="fileIn"
         multiple
         hidden
-        accept=".pdf,.docx,.txt,.md,.log,.csv,.jsonl,.json"
+        accept=".pdf,.docx,.xlsx,.txt,.md,.log,.csv,.jsonl,.json"
         onChange={(e) => {
           takeFiles(toIncoming(e.target.files || []));
           e.target.value = "";

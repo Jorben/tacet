@@ -1,13 +1,14 @@
 // Schemes (presets) and rule sets: editing, versions, import and the menus of the configuration pages.
-import { MODEL_LABELS } from "../domain/catalog";
+import { MODEL_LABELS, REDACT_STYLE_GROUPS } from "../domain/catalog";
 import {
-  availableRulesets, bumpVersion, confidenceOf, duplicate, formatConfidence, losesNothing, modelById, presetConfidence, presetCategories, presetCategorySources, rulesetChangeLoss,
+  availableRulesets, bumpVersion, confidenceOf, confidenceTier, duplicate, formatConfidence, losesNothing, modelById, presetConfidence, presetCategories, presetCategorySources, rulesetChangeLoss,
   type DetectionLoss, type Versioned,
 } from "../domain/presets";
-import type { CategoryId, Preset, PresetTab, PresetTreatment, Rule, RuleDraft, Ruleset } from "../domain/types";
+import type { CategoryId, Preset, PresetTab, PresetTreatment, RedactStyle, Rule, RuleDraft, Ruleset } from "../domain/types";
 import { getState, store, type AppState } from "../store";
 import { closeModal, openMenu, openModal, toast, type ModalSpec, type PopAnchor } from "../overlay/store";
 import { openSubpage } from "./navigation";
+import { setRedactStyle } from "./settings";
 import { requestScroll } from "./scrollRequests";
 import { nextId } from "./timers";
 import { isLive } from "./live";
@@ -138,14 +139,35 @@ export function openConfidenceMenu(anchor: PopAnchor): void {
   for (let i = Math.round(c.min * 10); i <= 9; i++) vals.push(i / 10);
   openMenu(anchor, [
     { h: "最低置信度 · 低于此值不涂抹" },
-    ...vals.map((v) => ({
-      l: formatConfidence(v),
-      s: v === c.rec ? "推荐 · 按 " + (m?.name || "所选模型") + " 校准" : v < c.rec ? "命中更多，误报增加" : "命中更少，可能漏检",
-      k: v, on: cur === v,
-    })),
+    ...vals.map((v) => {
+      const tier = confidenceTier(v, c.rec);
+      return {
+        l: tier.label + " · " + formatConfidence(v),
+        s: v === c.rec ? "按 " + (m?.name || "所选模型") + " 校准" : tier.tier === "strict" ? "命中更多，误报略增" : "命中更少，可能漏检",
+        k: v, on: cur === v,
+      };
+    }),
   ], (it) => {
     if (cur === it.k) return;
     store.update((d) => { const x = presetOf(d); bumpVersion(x); x.conf = it.k as number; });
+  }, { alignRight: true });
+}
+
+/** Quick picker for the global redaction style right from the scheme preview card. */
+export function openRedactStyleMenu(anchor: PopAnchor): void {
+  const cur: RedactStyle = getState().settings.redact || "black";
+  const classic = REDACT_STYLE_GROUPS[0]![1];
+  const playful = REDACT_STYLE_GROUPS[1]![1];
+  const activePlayful = playful.find(([k]) => k === cur);
+  openMenu(anchor, [
+    { h: "涂抹样式 · 全局生效" },
+    ...classic.map(([k, label]) => ({ l: label, k, on: cur === k })),
+    ...(activePlayful ? [{ l: activePlayful[1], s: "趣味样式", k: activePlayful[0], on: true }] : []),
+    "-",
+    { l: "更多样式（设置）", ic: "sliders", k: "_settings" },
+  ], (it) => {
+    if (it.k === "_settings") { openSubpage("settings"); return; }
+    setRedactStyle(it.k as RedactStyle);
   }, { alignRight: true });
 }
 

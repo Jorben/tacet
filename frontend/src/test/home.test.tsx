@@ -78,6 +78,16 @@ describe("首页与最近任务（场景夹具：原型预置的最近任务）"
     expect(win()).toContain("确认并导出");
   });
 
+  it("拖入区列出全部支持格式（含 XLSX），文件选择器接受 .xlsx 且预检不拒收", () => {
+    const badges = $$(".drop-formats > span").map((s) => s.textContent);
+    expect(badges).toEqual(["DOCX", "PDF", "XLSX", "TXT", "MD", "CSV", "JSON"]);
+    const accept = ($("#fileIn") as HTMLInputElement).getAttribute("accept") ?? "";
+    expect(accept.split(",")).toContain(".xlsx");
+    chooseFiles("工资表.xlsx", "合同.pdf");
+    expect(win()).toContain("XLSX 1");
+    expect(win()).not.toContain("无法处理");
+  });
+
   it("拖入文档到拖入区与到窗口其他位置都会接收", () => {
     const dropOn = (target: Element) => {
       const ev = new Event("drop", { bubbles: true, cancelable: true });
@@ -93,11 +103,13 @@ describe("首页与最近任务（场景夹具：原型预置的最近任务）"
 });
 
 describe("首次使用", () => {
-  it("未下载模型时首页显示引导与标题栏入口", () => {
+  it("未下载模型时首页清晰说明仅规则立即可用与本地模型能力，并支持一键下载或前往管理页", () => {
     go("fresh");
-    expect(win()).toContain("请先下载隐私识别模型");
+    expect(win()).toContain("仅规则方案现已可用");
+    expect(win()).toContain("人名、地址、机构");
     expect($("#modelShell")!.hidden).toBe(false);
-    press("前往下载");
+    expect(button("一键下载模型")).toBeTruthy();
+    press("管理模型");
     expect($("#tbTitle")!.textContent).toContain("插件");
     expect(button("下载模型")).toBeTruthy();
   });

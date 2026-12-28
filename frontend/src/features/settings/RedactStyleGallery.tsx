@@ -1,18 +1,14 @@
 import { Fragment } from "react";
 import { setRedactStyle } from "../../actions/settings";
+import { REDACT_STYLE_GROUPS } from "../../domain/catalog";
 import type { RedactStyle } from "../../domain/types";
 import { Icon, List } from "../../ui";
-
-const GROUPS: [string, [RedactStyle, string][]][] = [
-  ["经典", [["black", "纯黑"], ["gray", "深灰"], ["mosaic", "马赛克"], ["stripe", "斜纹"]]],
-  ["趣味", [["heart", "粉色爱心"], ["paw", "小猫脚印"], ["snow", "雪花"], ["seal", "奉旨回避"], ["star", "星空"], ["dot", "柠檬波点"], ["rainbow", "彩虹"], ["plaid", "薄荷格纹"]]],
-];
 
 /** Pick how redacted text looks. Each tile previews the pattern on a line of text. */
 export function RedactStyleGallery({ value }: { value: RedactStyle }) {
   return (
     <List className="rgal">
-      {GROUPS.map(([heading, styles]) => (
+      {REDACT_STYLE_GROUPS.map(([heading, styles]) => (
         <Fragment key={heading}>
           <div className="rg-h">{heading}</div>
           <div className="rgrid" role="radiogroup" aria-label={"涂抹样式 · " + heading}>

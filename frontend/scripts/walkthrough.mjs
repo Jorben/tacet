@@ -38,13 +38,13 @@ async function scene(k, name, expects) {
 
 // scenes (prototype navigator)
 await scene("home", "首页", ["拖入文档", "办公外发", "最近", "季度客户材料"]);
-await scene("fresh", "首页 · 首次使用", ["拖入文档", "请先下载隐私识别模型"]);
-await scene("model-download", "模型 · 下载中", ["正在准备识别模型，可先选择文档。", "查看进度"]);
-await scene("model-paused", "模型 · 已暂停", ["模型下载已暂停", "继续准备"]);
+await scene("fresh", "首页 · 首次使用", ["拖入文档", "仅规则方案现已可用", "一键下载模型"]);
+await scene("model-download", "模型 · 下载中", ["正在下载 AstrLink Guard", "查看进度"]);
+await scene("model-paused", "模型 · 已暂停", ["模型下载已暂停", "继续下载"]);
 await scene("model-offline", "模型 · 断网", ["模型准备需要处理", "查看并处理"]);
 await scene("model-disk", "模型 · 空间不足", ["模型准备需要处理", "查看并处理"]);
 await scene("model-integrity", "模型 · 校验失败", ["模型准备需要处理", "查看并处理"]);
-await scene("model-loading", "模型 · 准备中", ["正在准备识别模型，可先选择文档。"]);
+await scene("model-loading", "模型 · 准备中", ["正在准备本地识别模型"]);
 await scene("model-load", "模型 · 启动失败", ["模型准备需要处理", "查看并处理"]);
 await scene("model-wait", "模型 · 已选文件等待", ["劳动合同.pdf", "尚未开始检测", "继续处理"]);
 await scene("model-batch", "模型 · 批量未就绪", ["批次 · 12 份", "准备模型后处理"]);
@@ -54,7 +54,7 @@ await scene("s2", "单份 · 复核", ["确认并导出", "原文", "效果", "�
 await scene("s5", "单份 · DOCX 复核", ["劳动合同.docx", "约 1 / 3"]);
 await scene("s4", "单份 · 左右对比", ["原文", "效果 · 预览"]);
 await scene("s3", "单份 · 完成", ["已导出", "打开所在位置", "查看清单"]);
-await scene("b1", "批量 · 预检", ["214", "引导", "无人值守", "严格", "开始处理"]);
+await scene("b1", "批量 · 预检", ["214", "方案", "导出位置", "更多选项", "开始处理"]);
 await scene("b2", "批量 · 处理中", ["已导出", "待你处理", "自动处理", "文件"]);
 await scene("b5", "批量 · 人工复核", ["复核队列", "请决策"].filter((x) => x !== "复核队列"));
 await scene("b3", "批量 · 完成", ["已导出", "查看清单"]);
