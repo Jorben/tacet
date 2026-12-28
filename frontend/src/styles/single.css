@@ -20,7 +20,19 @@
 .thumb i.im{height:16%;width:26%;background:#c7ccd3}
 .thumb b{position:absolute;bottom:-18px;left:0;right:0;text-align:center;font-size:11px;color:var(--muted);font-weight:500}
 .docwrap{display:flex;flex-direction:column;min-height:0;background:var(--surface-2);position:relative}
-.doc-tools{height:50px;display:flex;align-items:center;padding:0 12px 0 16px;gap:6px;border-bottom:1px solid var(--line);background:var(--win)}
+.doc-tools{height:50px;display:flex;align-items:center;padding:0 12px 0 16px;gap:6px;border-bottom:1px solid var(--line);background:var(--win);min-width:0}
+.doc-tools .tool-hint{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-tools .ib.on{background:var(--primary-soft);color:var(--primary)}
+.doc-find{height:40px;display:flex;align-items:center;gap:6px;padding:0 10px 0 14px;border-bottom:1px solid var(--line);background:var(--surface);color:var(--muted);flex:none}
+.doc-find input{flex:1;min-width:0;height:28px;border:0;outline:0;background:none;color:var(--ink);font-size:13px}
+.doc-find-count{font-size:12px;color:var(--muted);white-space:nowrap;flex:none;padding:0 4px}
+.find-hl{background:color-mix(in srgb,var(--warn) 28%,transparent);color:inherit;border-radius:2px;padding:0 1px}
+.find-hl.cur{background:color-mix(in srgb,var(--warn) 65%,transparent);box-shadow:0 0 0 1.5px var(--warn)}
+.hit.find-match{box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--c) 75%,transparent),0 0 0 1.5px color-mix(in srgb,var(--warn) 75%,transparent)}
+.hit.find-cur{outline:2px solid var(--warn);outline-offset:2px}
+.sel-pop{max-width:300px}
+.sel-scope{padding:4px 4px 8px}
+.sel-scope .seg button{height:26px;padding:0 8px;font-size:12px;white-space:nowrap}
 .doc-scroll{flex:1;overflow:auto;padding:28px 24px 80px;scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){.doc-scroll{scroll-behavior:auto}*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 .paper{width:min(640px,100%);margin:0 auto 26px;background:var(--paper);color:var(--paper-ink);min-height:880px;padding:68px 70px 80px;box-shadow:0 0 0 1px rgba(0,0,0,.06),0 2px 10px rgba(0,0,0,.06);border-radius:2px;font-family:"Songti SC","STSong","SimSun",serif;font-size:14px;line-height:2.05;position:relative;cursor:text}
@@ -58,6 +70,8 @@ button.sum-row:hover{background:var(--hover)}
 .sum-row .i{color:var(--muted)}
 .sum-row .v{color:var(--ink);font-weight:500}
 .cats-h{display:flex;align-items:center;gap:8px;padding:20px 18px 6px;font-size:12px;font-weight:600;color:var(--muted)}
+.cats-mode{padding:4px 10px 8px}
+.cats-mode .seg button{height:26px;font-size:12px}
 .cats{flex:1;overflow:auto;padding:0 8px 8px}
 .cat{display:flex;align-items:center;border-radius:8px;transition:background .15s}
 .cat:hover{background:var(--hover)}
@@ -65,6 +79,16 @@ button.sum-row:hover{background:var(--hover)}
 .cat-main .n{margin-left:auto;color:var(--ink);font-weight:500}
 .cat .kept{font-size:11px;color:var(--muted);margin-left:6px}
 .cat .sel{margin-right:4px;width:62px;justify-content:space-between}
+.term-list{display:flex;flex-direction:column;gap:1px}
+.term-row{display:flex;align-items:center;border-radius:8px;transition:background .15s;min-width:0}
+.term-row:hover{background:var(--hover)}
+.term-main{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:8px;height:38px;padding:0 6px 0 12px;text-align:left}
+.term-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--ink)}
+.term-row.kept-all .term-text{color:var(--muted);text-decoration:line-through}
+.term-count{flex:none;margin-left:auto;font-size:12px;color:var(--muted);font-weight:500}
+.term-row .kept{flex:none;font-size:11px;color:var(--muted)}
+.term-act{flex:none;margin-right:4px;font-size:12px;padding:0 8px}
+.term-act:disabled{opacity:.4;cursor:not-allowed}
 .side-foot{padding:14px 16px 16px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
 .out{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted);height:26px;border-radius:6px}
 .out:hover{color:var(--ink);background:var(--hover)}

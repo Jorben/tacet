@@ -1,13 +1,13 @@
-import type { ReactNode, MouseEvent } from "react";
-import { returnToBatch, exportSingle, focusHit, focusNextOfType, openAllImagesMenu, openCategoryMenu, openOutputMenu, openSingleSchemeMenu, reviewBatchFileExceptions } from "../../actions/single";
+import { useState, type ReactNode, type MouseEvent } from "react";
+import { returnToBatch, exportSingle, focusHit, focusNextOfHits, focusNextOfType, openAllImagesMenu, openCategoryMenu, openOutputMenu, openSingleSchemeMenu, reviewBatchFileExceptions, setTermHitsState } from "../../actions/single";
 import { byCatalogOrder, categoryName } from "../../domain/categories";
 import { locAt, outputKind } from "../../domain/format";
 import { findPresetByName, formatConfidence, presetConfidence } from "../../domain/presets";
-import { categoryStats, imageSummary, isPartialResult, orderedHitIds, treatmentOf, unseenLowHits } from "../../domain/single";
+import { categoryStats, imageSummary, isPartialResult, orderedHitIds, termGroups, treatmentOf, unseenLowHits } from "../../domain/single";
 import type { Batch, Single } from "../../domain/types";
 import { useAppState } from "../../store";
 import { confirmLiveBatchFile, GROUP_STRICT, skipLiveBatchFile } from "../../actions/live";
-import { Button, FileIcon, Icon, Pill, categoryColor, tip } from "../../ui";
+import { Button, FileIcon, Icon, Pill, Segmented, categoryColor, tip } from "../../ui";
 
 interface SummaryRowProps {
   icon: string;
@@ -99,12 +99,14 @@ function Summary({ single, batch }: { single: Single; batch: Batch | null }) {
   );
 }
 
-/** Low-confidence hits that still deserve a look, then the per-category list. */
+/** Low-confidence hits that still deserve a look, then hits grouped by category or by specific term. */
 function Categories({ single }: { single: Single }) {
+  const [groupMode, setGroupMode] = useState<"category" | "term">("category");
   const stats = categoryStats(single);
   const catalog = useAppState((s) => s.categories);
   // the categories this document has hits of, whatever they are, in catalog order
   const order = byCatalogOrder(catalog, Object.keys(stats));
+  const terms = groupMode === "term" ? termGroups(single) : [];
   const lowIds = orderedHitIds(single).filter((i) => single.hits[i]!.low);
   const left = unseenLowHits(single).length;
   return (
@@ -148,24 +150,73 @@ function Categories({ single }: { single: Single }) {
           </Pill>
         )}
       </div>
-      {order.map((t) => {
-        const o = stats[t]!;
-        return (
-          <div className="cat" style={categoryColor(t)} key={t}>
-            <button type="button" className="cat-main" onClick={() => focusNextOfType(t)}>
-              <span className="sw" />
-              <span>{categoryName(catalog, t)}</span>
-              {o.unseen > 0 && <span className="dot" style={DOT} />}
-              <span className="n num">{o.redacted}</span>
-              {o.kept > 0 && <span className="kept">保留 {o.kept}</span>}
-            </button>
-            <button type="button" className="sel sm" aria-label={categoryName(catalog, t) + " 处理方式"} disabled={!!single.live?.closed} onClick={(e) => openCategoryMenu(e.currentTarget, t)}>
-              {treatmentOf(single, t) === "ph" ? "占位" : "涂抹"}
-              <Icon name="chev-d" size={12} />
-            </button>
-          </div>
-        );
-      })}
+      {single.hits.length > 0 && (
+        <div className="cats-mode">
+          <Segmented
+            full
+            label="命中分组方式"
+            value={groupMode}
+            onChange={setGroupMode}
+            options={[
+              { value: "category", label: "按类别" },
+              { value: "term", label: "按具体词" },
+            ]}
+          />
+        </div>
+      )}
+      {groupMode === "category" ? (
+        order.map((t) => {
+          const o = stats[t]!;
+          return (
+            <div className="cat" style={categoryColor(t)} key={t}>
+              <button type="button" className="cat-main" onClick={() => focusNextOfType(t)}>
+                <span className="sw" />
+                <span>{categoryName(catalog, t)}</span>
+                {o.unseen > 0 && <span className="dot" style={DOT} />}
+                <span className="n num">{o.redacted}</span>
+                {o.kept > 0 && <span className="kept">保留 {o.kept}</span>}
+              </button>
+              <button type="button" className="sel sm" aria-label={categoryName(catalog, t) + " 处理方式"} disabled={!!single.live?.closed} onClick={(e) => openCategoryMenu(e.currentTarget, t)}>
+                {treatmentOf(single, t) === "ph" ? "占位" : "涂抹"}
+                <Icon name="chev-d" size={12} />
+              </button>
+            </div>
+          );
+        })
+      ) : (
+        <div className="term-list" data-mode="term">
+          {terms.map((g) => {
+            const allKept = g.redacted === 0;
+            const nextState = allKept ? "redact" : "keep";
+            const actLabel = allKept ? "全部涂抹" : "全部保留";
+            return (
+              <div className={allKept ? "term-row kept-all" : "term-row"} style={categoryColor(g.type)} key={g.key}>
+                <button
+                  type="button"
+                  className="term-main"
+                  onClick={() => focusNextOfHits(g.hitIds)}
+                  title={`${g.text} · ${categoryName(catalog, g.type)}`}
+                >
+                  <span className="sw" />
+                  <span className="term-text">{g.text}</span>
+                  {g.unseen > 0 && <span className="dot" style={DOT} />}
+                  <span className="term-count num">×{g.hitIds.length}</span>
+                  {g.kept > 0 && g.redacted > 0 && <span className="kept">保留 {g.kept}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="sel sm term-act"
+                  aria-label={`${g.text} ${actLabel}`}
+                  disabled={!!single.live?.closed}
+                  onClick={() => setTermHitsState(g.hitIds, nextState)}
+                >
+                  {actLabel}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

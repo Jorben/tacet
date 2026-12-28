@@ -157,14 +157,22 @@ describe("批量 · 处理中", () => {
     expect($("#layer .mask")!.textContent).toBe(masked);
   });
 
-  it("文件标签页：分页、不渲染全量成员表、搜索与筛选", () => {
+  it("文件标签页：虚拟滚动、不渲染全量成员表、搜索与筛选", () => {
     go("b2");
     press("文件", "[role=tablist]");
     tick(10);
-    expect($$("tbody tr").length).toBe(60);
-    expect($('button.link')!.textContent).toContain("再显示 60");
-    press("再显示 60");
-    expect($$("tbody tr").length).toBe(120);
+    const initialCount = $$("tbody tr").length;
+    expect(initialCount).toBeGreaterThan(0);
+    expect(initialCount).toBeLessThan(60);
+    expect($(".ftbl-card")?.getAttribute("data-virtualized")).toBe("true");
+    // Scroll down to row ~120 and confirm window moves while keeping DOM bounded.
+    const vp = $(".ftbl-viewport") as HTMLDivElement;
+    act(() => {
+      vp.scrollTop = 120 * 40;
+      vp.dispatchEvent(new Event("scroll"));
+    });
+    expect($$("tbody tr").length).toBeLessThan(60);
+    expect($(".ftbl-viewport")!.textContent).toContain("T0121");
     press("未导出", ".ftools");
     expect($$("tbody tr").length).toBeLessThanOrEqual(10);
     press("全部", ".ftools");

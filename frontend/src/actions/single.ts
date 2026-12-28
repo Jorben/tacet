@@ -5,7 +5,7 @@ import { extOf, locAt, outputKind } from "../domain/format";
 import { presetModelId } from "../domain/presets";
 import { buildDocument } from "../domain/sampleDocument";
 import {
-  addManualHit, createSingle, isPartialResult, orderedHitIds, sameValueHits, treatmentOf, type ManualSelection,
+  addManualHit, addManualHits, createSingle, findManualOccurrences, isPartialResult, orderedHitIds, sameValueHits, treatmentOf, type ManualSelection,
 } from "../domain/single";
 import type { CategoryId, ImageAction, Single, Treatment, ViewMode } from "../domain/types";
 import { getState, store, type AppState } from "../store";
@@ -15,7 +15,7 @@ import { leaveBatchFile, reportLeftBatchFile } from "./batch";
 import { enterBatchReview } from "./review";
 import { needModel } from "./models";
 import { openSubpage } from "./navigation";
-import { addLiveManual, cancelLiveSingle, chooseOutputFolder, commitLiveDecisions, exportLiveSingle, READ_ONLY, undoLiveDecision, withdrawLiveManual } from "./live";
+import { addLiveManual, addLiveManualBatch, cancelLiveSingle, chooseOutputFolder, commitLiveDecisions, exportLiveSingle, READ_ONLY, undoLiveDecision, withdrawLiveManual, withdrawLiveManuals } from "./live";
 
 const plain = <T,>(v: T): T => (isDraft(v) ? (current(v as Draft<T>) as T) : v);
 
@@ -118,7 +118,11 @@ export function undoSingle(): void {
   if (!u || readOnly()) return;
   if (getState().single?.live) {
     closePop();
-    const run = u.manual != null ? withdrawLiveManual(u.manual) : undoLiveDecision();
+    const run = u.manuals?.length
+      ? withdrawLiveManuals(u.manuals)
+      : u.manual != null
+        ? withdrawLiveManual(u.manual)
+        : undoLiveDecision();
     void run.then((ok) => { if (ok) toast("已撤销"); });
     return;
   }
@@ -203,27 +207,48 @@ export function focusNextOfType(t: CategoryId): void {
   focusHit(ids[(ids.indexOf(s.focus) + 1) % ids.length]!);
 }
 
+/** Jump to the next occurrence within a specific set of hit ids (cycling). */
+export function focusNextOfHits(ids: number[]): void {
+  const s = getState().single;
+  if (!s || !ids.length) return;
+  focusHit(ids[(ids.indexOf(s.focus) + 1) % ids.length]!);
+}
+
 export function clearFocus(): void {
   if (getState().single) store.update((d) => { d.single!.focus = -1; });
 }
 
-export function setHitState(state: "keep" | "redact"): void {
+function applyHitsState(pickTargets: (x: Draft<Single>) => Draft<Single>["hits"], state: "keep" | "redact"): void {
   const s = getState().single;
-  const h = s?.hits[s.focus];
-  if (!s || !h) return;
+  if (!s) return;
   let delta: { id: number; keep: boolean }[] = [];
-  let n = 1;
+  let n = 0;
   const decided = decide((x) => {
-    const targets = x.sameAll ? sameValueHits(x, x.hits[x.focus]!) : [x.hits[x.focus]!];
+    const targets = pickTargets(x);
     targets.forEach((t) => { t.state = state; t.seen = true; });
     n = targets.length;
     if (x.live) {
       delta = targets.map((t) => ({ id: x.live!.findingOf[t.id]!, keep: state === "keep" })).filter((d) => d.id != null);
     }
   });
-  if (!decided) return;
+  if (!decided || !n) return;
   toast((state === "keep" ? "保留" : "涂抹") + (n > 1 ? " " + n + " 处" : ""), undoSingle);
   if (s.live && delta.length) void commitLiveDecisions(s.name, s.live.job, delta);
+}
+
+export function setHitState(state: "keep" | "redact"): void {
+  const s = getState().single;
+  const h = s?.hits[s.focus];
+  if (!s || !h) return;
+  applyHitsState((x) => (x.sameAll ? sameValueHits(x, x.hits[x.focus]!) : [x.hits[x.focus]!]), state);
+}
+
+/** Bulk-toggle all occurrences of a normalized term group (respects read-only guard, immediate kernel writes & undo). */
+export function setTermHitsState(hitIds: number[], state: "keep" | "redact"): void {
+  const s = getState().single;
+  if (!s || !hitIds.length) return;
+  const want = new Set(hitIds);
+  applyHitsState((x) => x.hits.filter((h) => want.has(h.id)), state);
 }
 
 export function toggleFocusedHit(): void {
@@ -236,19 +261,34 @@ export function setSameAll(on: boolean): void {
   store.update((d) => { d.single!.sameAll = on; });
 }
 
-/** Mask the selected text by hand. */
-export function addManualRedaction(type: CategoryId, sel: ManualSelection): void {
+/** Mask the selected text by hand (optionally propagating to all exact occurrences in the document). */
+export function addManualRedaction(type: CategoryId, sel: ManualSelection, all = false): void {
   if (readOnly()) { closePop(); return; }
-  if (getState().single?.live) {
-    void addLiveManual(type, sel).then((ok) => { if (ok) toast("已涂抹 · " + categoryName(getState().categories, type), undoSingle); });
+  const s = getState().single;
+  if (!s) { closePop(); return; }
+  const occurrences = all ? findManualOccurrences(s, sel) : [sel];
+  const label = categoryName(getState().categories, type);
+  if (s.live) {
+    if (all && occurrences.length > 1) {
+      void addLiveManualBatch(type, occurrences).then((added) => {
+        if (added > 0) toast("已涂抹 " + added + " 处 · " + label, undoSingle);
+      });
+    } else {
+      void addLiveManual(type, sel).then((ok) => { if (ok) toast("已涂抹 · " + label, undoSingle); });
+    }
     window.getSelection()?.removeAllRanges();
     closePop();
     return;
   }
-  decide((s) => addManualHit(s, sel, type));
+  let added = 1;
+  if (all && occurrences.length > 1) {
+    decide((x) => { added = addManualHits(x, occurrences, type); });
+  } else {
+    decide((x) => addManualHit(x, sel, type));
+  }
   window.getSelection()?.removeAllRanges();
   closePop();
-  toast("已涂抹 · " + categoryName(getState().categories, type), undoSingle);
+  toast((added > 1 ? "已涂抹 " + added + " 处 · " : "已涂抹 · ") + label, undoSingle);
 }
 
 /* ── View ─────────────────────────────────────────────────────────────────── */

@@ -61,6 +61,8 @@ export interface DecisionSnapshot extends DocContent {
   catAct: CategoryTreatments;
   /** Live documents: undoing this entry takes back the manual redaction with this engine finding id. */
   manual?: number;
+  /** Live documents: undoing a multi-occurrence manual redaction takes back all of these engine finding ids. */
+  manuals?: number[];
 }
 export type CategoryTreatments = Record<CategoryId, Treatment>;
 

@@ -4,6 +4,7 @@ import type { Block, Single } from "../../../domain/types";
 import { HitSpan } from "./HitSpan";
 import { ImageBlock } from "./ImageBlock";
 import { RasterPage } from "./RasterPage";
+import { useDocSearch } from "./searchContext";
 
 interface PaperProps {
   single: Single;
@@ -27,25 +28,54 @@ export const Paper = memo(function Paper(props: PaperProps) {
 const TextPaper = memo(function TextPaper({ single, pageIndex, revealed, effectColumn, pageId, hitIds }: PaperProps) {
   const page = single.pages[pageIndex]!;
   const readOnly = single.from === "batch";
+  const { query, matches, activeMatch } = useDocSearch();
+
+  const renderPlainText = (text: string, k: string) => {
+    if (!query) return text;
+    const segMatches = matches.filter((m): m is Extract<typeof m, { kind: "text" }> => m.kind === "text" && m.k === k);
+    if (!segMatches.length) return text;
+    const nodes: React.ReactNode[] = [];
+    let cursor = 0;
+    segMatches.forEach((m, idx) => {
+      if (m.start > cursor) nodes.push(text.slice(cursor, m.start));
+      const isCur = activeMatch?.index === m.index;
+      nodes.push(
+        <mark
+          key={idx}
+          className={isCur ? "find-hl cur" : "find-hl"}
+          data-find-cur={isCur && hitIds ? "1" : undefined}
+        >
+          {text.slice(m.start, m.end)}
+        </mark>,
+      );
+      cursor = m.end;
+    });
+    if (cursor < text.length) nodes.push(text.slice(cursor));
+    return nodes;
+  };
 
   const segments = (b: Block, bi: number) =>
-    (b.segs || []).map((g, si) =>
-      g.h != null ? (
-        <HitSpan
-          key={si}
-          hit={single.hits[g.h]!}
-          treatment={treatmentOf(single, single.hits[g.h]!.type)}
-          focused={single.focus === g.h}
-          revealed={revealed}
-          effectColumn={effectColumn}
-          withId={hitIds}
-        />
-      ) : (
-        <span key={si} className="tx" data-k={pageIndex + "." + bi + "." + si}>
-          {g.t}
+    (b.segs || []).map((g, si) => {
+      if (g.h != null) {
+        return (
+          <HitSpan
+            key={si}
+            hit={single.hits[g.h]!}
+            treatment={treatmentOf(single, single.hits[g.h]!.type)}
+            focused={single.focus === g.h}
+            revealed={revealed}
+            effectColumn={effectColumn}
+            withId={hitIds}
+          />
+        );
+      }
+      const k = pageIndex + "." + bi + "." + si;
+      return (
+        <span key={si} className="tx" data-k={k}>
+          {renderPlainText(g.t, k)}
         </span>
-      ),
-    );
+      );
+    });
   const image = (index: number) => <ImageBlock image={single.imgs[index]!} index={index} ext={single.ext} revealed={revealed} readOnly={readOnly} />;
 
   const block = (b: Block, bi: number) => {
