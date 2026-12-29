@@ -12,8 +12,8 @@
 | 状态与操作 | `src/store`、`src/actions` | Immer 不可变快照 + `useSyncExternalStore` 订阅；操作按功能编排；计时器集中管理 |
 | 共享组件 | `src/ui`、`src/overlay` | 按钮、分段选择、开关、行、表单、状态、进度、结果卡与弹层容器 |
 | 功能组件 | `src/features` | 首页、模型、单份、批量、复核、历史、方案/规则、插件、设置及对话框；均通过 JSX 与 React 回调实现 |
-| 服务接口 | `src/services` | `TacetService` + 浏览器 mock / Wails 适配；应用信息和窗口调用经宿主，其余业务仍为演示 |
-| 外壳 | `src/App.tsx`、`src/features/shell` | 组合标题栏、导航、主视图与弹层；Wails 下系统画窗口框架，标题栏为拖拽区 |
+| 服务接口 | `src/services` | `TacetService` + 浏览器 mock / MyGo 适配；应用信息和窗口调用经宿主，其余业务仍为演示 |
+| 外壳 | `src/App.tsx`、`src/features/shell` | 组合标题栏、导航、主视图与弹层；MyGo 宿主下 macOS 由前端绘制标题栏并设为拖拽区，Windows 保留系统原生标题栏 |
 | 宿主 | `src/services`、`internal/gui/window.go` | 关闭/最小化/退出经 `TacetService`；Go 侧拦截用户关闭并发事件 `tacet:close-requested`，前端就绪（`CloseHandlerReady`）前保持原生关闭行为 |
 | 导航 | state `view` + `navStack` | 不使用路由库；任务（首页/单份/批量/历史结果）、方案、插件、设置；URL `#scene=` 直达场景 |
 | 测试 | `src/test`、`src/**/__tests__`、`scripts` | Vitest + Testing Library；领域与 store 测试；26 场景可见文本对比；41 项页面/流程走查与截图 |
@@ -69,4 +69,4 @@ home、fresh、model-download、model-paused、model-offline、model-disk、mode
 ## 3. 与需求文档的取舍记录
 - 原型为单文件 HTML，前端按 React 组件重构，行为、文案、视觉保持一致。
 - 下载、安装、更新、检测、导出、清理工作区仍为模拟；不发起业务网络请求。浏览器中的打开输出文件夹同样只显示提示。
-- 前端不直接依赖 Go 内核；Wails 适配用于应用版本、最小化、退出、关闭请求订阅与前端就绪通知。独立托盘交互仍待接入。
+- 前端不直接依赖 Go 内核；MyGo 适配用于应用版本、最小化、退出、关闭请求订阅与前端就绪通知。独立托盘交互仍待接入。

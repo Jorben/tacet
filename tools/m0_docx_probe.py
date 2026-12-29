@@ -97,7 +97,7 @@ def main():
                         'reopen_inventory_scan': verified-written, 'total': verified-start},
             'peak_rss_bytes': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024),
             'limitations': ['synthetic text-only OPC subset', 'development machine, not R1',
-                            'no model, sandbox, encrypted resource or Wails pipeline',
+                            'no model, sandbox, encrypted resource or desktop pipeline',
                             'not Word/WPS compatibility evidence', 'not format admission'],
         }
     args.report.parent.mkdir(parents=True, exist_ok=True)

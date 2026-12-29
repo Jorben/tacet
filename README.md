@@ -22,7 +22,7 @@
 - **输出验证**：重新打开候选输出、由内核独立重新检测并核对覆盖范围，通过后才在用户显式授权下发布；报告不含原始敏感值。
 - **数据加密与清理**：工作区数据库使用加密 SQLite（Adiantum VFS），用户密钥保存在系统凭据存储（macOS 钥匙串 / Windows DPAPI），任务数据按保留期限以密钥销毁方式清理。
 - **资源有界**：解析、推理、导出、验证等阶段受内存、并发与时间预算约束，支持暂停、取消、恢复与重试。
-- **桌面 + CLI 共用内核**：桌面应用（Wails v3 + React）与命令行共用同一 `app.Core`，判定与退出状态一致。
+- **桌面 + CLI 共用内核**：桌面应用（MyGo WebView + React，零 CGO）与命令行共用同一 `app.Core`，判定与退出状态一致。
 
 ## 支持的格式
 
@@ -52,7 +52,7 @@
 
 ```mermaid
 flowchart LR
-    UI["桌面应用<br/>Wails v3 + React"] --> Core
+    UI["桌面应用<br/>MyGo WebView + React"] --> Core
     CLI["tacet CLI"] --> Core
     subgraph Core["Go 内核（internal/*）"]
         direction LR
@@ -75,10 +75,10 @@ flowchart LR
 ## 环境要求
 
 - 运行平台：**macOS arm64** 或 **Windows x64**（其他平台启动时报告 `RUNTIME_MISSING`）
-- Go 1.26（见 `go.mod`；较旧的 Go 会自动下载匹配的工具链）
+- Go 1.27.3（见 `go.mod`；较旧的 Go 会自动下载匹配的工具链；全平台 `CGO_ENABLED=0`，无需 C/Objective-C 编译器，仅在非 macOS 平台运行 `-race` 时需要 CGO）
 - Node.js 24 与 npm
 - [uv](https://docs.astral.sh/uv/)（Python 3.13 由 uv 管理，见 `python/.python-version`）
-- Wails CLI：`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0`
+- `make`（或可选 [Task](https://taskfile.dev/)）；MyGo CLI 通过 `go run github.com/egoist/mygo/cmd/mygo` 按需运行，无需单独安装
 
 ## 从源码运行
 
@@ -86,14 +86,14 @@ flowchart LR
 git clone https://github.com/jorben/tacet.git
 cd tacet
 
-# 1. 安装 Python SDK 与内建插件（生成 python/.venv，内核从这里启动插件）
-(cd python && uv sync --locked --all-packages)
+# 1. 安装 Python 插件环境与前端依赖（生成 python/.venv 与 frontend/node_modules）
+make deps
 
-# 2. 开发模式运行桌面应用
-wails3 task dev
+# 2. 开发模式运行桌面应用（零 CGO，热重载）
+make dev
 
 # 或者：构建开发版 CLI 到 bin/cli/（工作区在 Tacet-dev 下，见“数据位置”）
-wails3 task build:cli DEV=true
+make build-cli DEV=true
 ```
 
 内核在运行时需要找到仓库中的 `resources/rules`、`resources/models`、`python/plugins` 与 `python/.venv`：默认从可执行文件所在目录向上查找包含 `resources/rules` 的目录，也可用环境变量 `TACET_ROOT` 指定。
@@ -178,31 +178,37 @@ bin/cli/tacet unlock --batch <id>
 | `<用户配置目录>/Tacet/cli-workspace` | CLI 默认工作区 |
 | `<用户配置目录>/Tacet/models` | 已下载的检测模型（桌面与 CLI、开发版与正式版共用） |
 
-上表是正式构建（`-tags production`）的位置。开发构建（不带这个标签）的工作区放在 `<用户配置目录>/Tacet-dev/` 下，两边不会打开对方的工作区，也不会向钥匙串索取对方的密钥；模型目录仍然共用。
+上表是正式构建（`-tags production`）的位置。开发构建（不带这个标签）的工作区放在 `<用户配置目录>/Tacet-dev/` 下，两边不会打开对方的工作区，也不会向钥匙串索取对方的密钥（桌面单实例标识也分为 `Tacet` 与 `Tacet-dev`）；模型目录仍然共用。
 
-- 正式构建：`wails3 task build`、`wails3 task package`、`wails3 task build:cli`。
-- 开发构建：`wails3 task dev`（先以 `DEV=true` 编译）、`wails3 task build:cli DEV=true`，以及直接 `go build`/`go run` 的 `./cmd/tacet`、`./cmd/tacet-desktop`。
-- `wails3 task run` 不编译，只运行 `bin/` 里现有的桌面可执行文件：它是哪种构建，取决于上一次是 `wails3 task dev` 还是 `wails3 task build`。
+- 正式构建（带 `-tags production`）：`make build`、`make build-cli`、`make build-all`、`make package`（以及 [`Taskfile.yml`](Taskfile.yml) 中的 `task build`、`task darwin:build:universal`、`task build:cli`、`task package`、`task darwin:package:universal`、`task darwin:package:dmg`）。
+- 开发构建（不带 `-tags production`）：`make dev`、`make build DEV=true`、`make build-cli DEV=true`、`make build-all DEV=true`、`make package DEV=true`（以及 `Taskfile.yml` 中的 `task dev` 或上述目标加 `DEV=true`），以及直接 `go build`/`go run` 的 `./cmd/tacet`、`./cmd/tacet-desktop`。
+- `make run`（或 `task run`）不编译，只运行 `bin/` 里现有的桌面可执行文件：它是哪种构建，取决于上一次编译该文件时是否传了 `DEV=true`（例如 `make build` 为正式构建，`make build DEV=true` 为开发构建；`make dev` 由 `mygo dev` 热重载运行，不会覆盖 `bin/`）。
 - Windows 上，开发版和正式版工作区的密钥文件都放在 `%LOCALAPPDATA%\Tacet\secrets` 下。文件名按工作区路径区分，互不冲突，但手动删除这个目录会同时删掉两边的密钥。
 
 开发与测试用环境变量：`TACET_ROOT`（运行时组件根目录）、`TACET_DESKTOP_WORKSPACE`（桌面应用使用的独立工作区，需为绝对路径）、`TACET_PREINSTALLED_MODELS`（指向含 `<id>-<variant>` 子目录的文件夹，视为模型已安装）。
 
 ## 开发
 
-任务定义在 [`Taskfile.yml`](Taskfile.yml)，用 `wails3 task <任务>` 运行：
+常用命令定义在 [`Makefile`](Makefile)（默认目标 `make help` 列出全部命令），[`Taskfile.yml`](Taskfile.yml) 同时提供对应的 `task <任务>` 入口；桌面端与 CLI 构建均强制 `CGO_ENABLED=0`：
 
 | 命令 | 作用 |
 | --- | --- |
-| `wails3 task dev` | 开发模式运行桌面应用 |
-| `wails3 task build` | 编译桌面可执行文件：macOS 为 `bin/tacet`，Windows 为 `bin/tacet.exe` |
-| `wails3 task package` | 构建并打包桌面应用：macOS 生成 `bin/tacet.app`，Windows 生成安装程序 |
-| `wails3 task build:cli` | 构建 CLI 到 `bin/cli/`（正式构建；`DEV=true` 为开发构建） |
-| `wails3 task bindings` | 生成桌面服务的 TypeScript 绑定 |
-| `wails3 task test` | Go 测试，含模块依赖规则检查（`internal/archtest`） |
-| `wails3 task lint` | `go vet` 与前端类型检查 |
-| `wails3 task test:python` | Python SDK 与内建插件测试 |
-| `wails3 task check:backend-trace` | 核对后端设计编号与模块、验收证据的映射 |
-| `wails3 task check` | 以上全部检查（与 CI 一致） |
+| `make deps` | 安装/同步 Python 插件环境与前端依赖 |
+| `make dev` | 开发模式运行桌面应用（零 CGO，热重载） |
+| `make dev-frontend` | 仅启动前端 Vite 开发预览（Mock 数据） |
+| `make build` | 编译桌面可执行文件：macOS 为 `bin/tacet`，Windows 为 `bin/tacet.exe`（默认正式构建；`DEV=true` 为开发构建） |
+| `make build-cli` | 编译 CLI 到 `bin/cli/`（默认正式构建；`DEV=true` 为开发构建） |
+| `make build-all` | 同时编译桌面应用与 CLI |
+| `make package` | 构建并打包桌面应用：macOS 生成 `.app`/`.dmg`，Windows 生成安装程序（默认正式构建；`DEV=true` 为开发构建） |
+| `make run` | 运行 `bin/` 中已编译的桌面应用（不重新编译） |
+| `make bindings` | 生成桌面服务的 TypeScript 绑定（`frontend/src/mygo.ts`） |
+| `make lint` | `gofmt`、零 CGO 依赖检查、`CGO_ENABLED=0 go vet ./...`、绑定生成与前端类型检查 |
+| `make test` | Go 全量测试（`CGO_ENABLED=0`，含模块依赖规则检查 `internal/archtest` 与插件环境校验） |
+| `make test-race` | 带 `-race` 运行 Go 全量测试（macOS 同样使用 `CGO_ENABLED=0`） |
+| `make test-frontend` | 前端 Vitest 单元测试 |
+| `make test-python` | Python SDK 与内建插件测试 |
+| `make check` | 以上全部检查及后端需求追踪（与 CI 一致） |
+| `make clean` / `make clean-all` | 清理构建产物（`clean-all` 同时清理 `node_modules` 与 `python/.venv`） |
 
 前端（`frontend/`）可单独开发：在普通浏览器中运行时自动使用 mock 服务。
 
@@ -214,24 +220,27 @@ npm test         # Vitest
 npm run build    # 类型检查 + 生产构建
 ```
 
-CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 macOS 15 与 Windows 上生成绑定、构建前端并运行 `go vet`、`go test` 与追踪检查，并在 Ubuntu / macOS / Windows 上运行 Python 测试。
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在 macOS 15 与 Windows 上以 `CGO_ENABLED=0` 运行绑定生成、前端构建与测试、零 CGO 依赖检查、`go vet`、双端正式构建验证、`go test`（macOS 带 `-race`）与追踪检查，并在 Ubuntu / macOS / Windows 上运行 Python 测试。
 
 ## 目录结构
 
 | 路径 | 内容 |
 | --- | --- |
-| `cmd/tacet-desktop` | 桌面应用入口（Wails v3，含系统托盘） |
+| `Makefile` | 主构建、开发、测试与全量检查入口 |
+| `Taskfile.yml` | Task 任务定义（与 `Makefile` 对应） |
+| `mygo.json` | MyGo 桌面应用开发与打包配置 |
+| `cmd/tacet-desktop` | 桌面应用入口（MyGo WebView，含系统托盘） |
 | `cmd/tacet` | CLI 入口 |
 | `internal/<模块>` | Go 内核，一个模块一个包，与[模块设计](docs/v1/tacet-module-design.md) 2.2 节一一对应；`internal/kernel` 为共享值类型 |
 | `internal/archtest` | 模块依赖规则检查，随 `go test` 运行 |
-| `frontend` | 桌面界面（React + TypeScript + Vite） |
+| `frontend` | 桌面界面（React + TypeScript + Vite；宿主绑定生成至 `frontend/src/mygo.ts`） |
 | `protocol` | 插件协议 JSON Schema 与资源编码说明 |
 | `python/sdk` | Python 插件 SDK |
 | `python/plugins` | 内建格式插件与检测插件 |
 | `python/tests` | SDK 与插件测试 |
 | `resources/rules` | 内置规则包 |
 | `resources/models` | 模型清单（下载地址、版本与校验和） |
-| `build` | Wails 构建与打包配置（macOS、Windows） |
+| `build` | 跨平台构建任务、图标生成脚本与 CI `-race` 分片脚本 |
 | `tools` | M0 技术验证脚本与追踪检查工具 |
 | `docs/v1` | 需求、架构、模块设计与后端验证记录 |
 

@@ -2,6 +2,7 @@
 
 package platform
 
-// OnSystemEnding is not observed here: on Windows the desktop entry sees WM_QUERYENDSESSION and
-// WM_ENDSESSION itself, through the window procedure Wails gives it.
+// OnSystemEnding is not observed here: on Windows the desktop entry receives
+// WM_QUERYENDSESSION and WM_ENDSESSION through MyGo's App.OnBeforeQuit
+// (QuitEvent.SessionEnding).
 func OnSystemEnding(func()) {}

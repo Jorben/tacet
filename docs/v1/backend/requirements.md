@@ -165,9 +165,9 @@
 
 基线文档变化后重新生成并复核新增/修改要求；摘要变化不代表已完成的新验收。
 
-- `tacet-requirements.md`: `0e4fff2a2caf80e7aa3552c130b1306839ff7e45aac820f2a6a4e2c655754e00`
-- `tacet-architecture.md`: `21d11cbdd5030fd97b5fa79b14a4381a91bc49d868cc5cee33d0b1f93e9941a7`
-- `tacet-module-design.md`: `fa62bb724effba70fbf26a1a9c0b0d5403a57803a568d5cf085088362804dc66`
+- `tacet-requirements.md`: `631334d60bfd17ff3f6c76ed834761ef1199dfc4e6797a064c0eaefad74356ee`
+- `tacet-architecture.md`: `69baab711d6f1f10656f1fff3b72394c85b553c0f3f5366d969a8fa6468cd52d`
+- `tacet-module-design.md`: `aeb989a0a91ef331d767b8862e130a924ea0fd74ba6e925a1e5b4aee9f44f031`
 
 ## 模块边界与实现盘点
 
