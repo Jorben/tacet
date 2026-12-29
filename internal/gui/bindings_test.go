@@ -12,9 +12,9 @@ var (
 	contextType = reflect.TypeFor[context.Context]()
 )
 
-// Every exported method of Service becomes a frontend binding, and its arguments and results
-// travel as JSON. A non-empty interface, a function or a channel cannot make that trip: the
-// binding generator only warns (and CI stays green), the call fails at run time.
+// Every exported method of Service becomes a frontend binding via mygo.Bind, and
+// its arguments and results travel as JSON. A non-empty interface, a function or
+// a channel cannot make that trip.
 func TestEveryServiceMethodCanCrossTheFrontendBridge(t *testing.T) {
 	st := reflect.TypeFor[*Service]()
 	if st.NumMethod() == 0 {
@@ -22,14 +22,10 @@ func TestEveryServiceMethodCanCrossTheFrontendBridge(t *testing.T) {
 	}
 	for i := range st.NumMethod() {
 		m := st.Method(i)
-		switch m.Name {
-		case "ServiceName", "ServiceStartup", "ServiceShutdown", "ServeHTTP":
-			continue // handled by Wails itself, never bound
-		}
 		ft := m.Type // receiver first
 		for j := 1; j < ft.NumIn(); j++ {
 			if j == 1 && ft.In(j) == contextType {
-				continue // Wails passes the call's context
+				continue // MyGo passes the call's context
 			}
 			if bad := unbindable(ft.In(j), map[reflect.Type]bool{}); bad != "" {
 				t.Errorf("Service.%s parameter %d: %s", m.Name, j, bad)

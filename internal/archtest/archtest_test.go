@@ -100,7 +100,8 @@ var allowed = map[string][]string{
 
 // restricted maps an import path prefix to the only modules that may use it.
 var restricted = map[string][]string{
-	"github.com/wailsapp/wails":     {"gui"},              // MD-03: domain modules stay free of Wails
+	"github.com/egoist/mygo":        {"gui"},              // MD-03: domain modules stay free of MyGo
+	"github.com/ebitengine/purego":  {"platform"},         // OS FFI stays in platform (MD-03)
 	"net/http":                      {"gui", "netgate"},   // AR-17: only netgate connects out; gui serves preview assets
 	"os/exec":                       {"host", "platform"}, // only host starts plugin processes
 	"syscall":                       {"platform"},         // OS APIs stay in platform (MD-03)

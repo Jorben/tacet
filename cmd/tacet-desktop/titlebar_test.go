@@ -7,67 +7,59 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/egoist/mygo"
 )
 
-// trafficLightCentre is how far below the top of a hidden-inset window AppKit centres the traffic
-// lights, by toolbar style. Measured with NSWindow.standardWindowButton on macOS 27.2.
-var trafficLightCentre = map[application.MacToolbarStyle]int{
-	application.MacToolbarStyleAutomatic:      26,
-	application.MacToolbarStyleUnified:        26,
-	application.MacToolbarStyleUnifiedCompact: 20,
-}
-
-// webViewOverhang is how far the web view reaches above the top of the window: Wails v3.0.0 gives
-// the content view width-1 × height-1 and the WKWebView width × height at the same bottom-left origin
-// (webview_window_darwin.go), so page y = window y + 1. Measured in a screenshot of the built app.
+// webViewOverhang is how far the web view reaches above the top of the window: MyGo aligns the
+// WKWebView flush with the content view (0px overhang), and centres the macOS traffic lights
+// vertically inside TitleBarHeight (at TitleBarHeight / 2).
 const (
-	webViewOverhang = 1
-	overhangWails   = "v3.0.0"
+	webViewOverhang = 0
+	overhangMyGo    = "v1.0.0-beta.18"
 	titleBarBorder  = 1 // .titlebar border-bottom, shell.css
 )
 
 // The traffic lights sit on the middle line of the title bar the frontend draws for macOS: both the
 // visible bar above its border and the content laid out inside it.
 func TestTheTrafficLightsSitOnTheMiddleOfTheTitleBar(t *testing.T) {
-	tb := windowOptions().Mac.TitleBar
-	if !tb.AppearsTransparent || !tb.HideTitle || !tb.FullSizeContent || !tb.UseToolbar {
-		t.Fatalf("the window is no longer hidden-inset (the page draws the title bar): %+v", tb)
+	opts := windowOptions()
+	if opts.TitleBarStyle != mygo.TitleBarHiddenInset {
+		t.Fatalf("the window is no longer hidden-inset (the page draws the title bar): %q", opts.TitleBarStyle)
 	}
-	centre, ok := trafficLightCentre[tb.ToolbarStyle]
-	if !ok {
-		t.Fatalf("toolbar style %d has no measured traffic-light position", tb.ToolbarStyle)
+	if opts.TitleBarHeight <= 0 || opts.TitleBarHeight%2 != 0 {
+		t.Fatalf("TitleBarHeight must be a positive even pixel count so traffic lights centre cleanly: %d", opts.TitleBarHeight)
 	}
-	if v := wailsVersion(t); v != overhangWails {
-		t.Fatalf("Wails is %s; the web view overhang (%dpx) was measured on %s: measure it again", v, webViewOverhang, overhangWails)
+	if v := mygoVersion(t); v != overhangMyGo {
+		t.Fatalf("MyGo is %s; the web view overhang (%dpx) was verified on %s: verify it again", v, webViewOverhang, overhangMyGo)
 	}
 
+	centre := opts.TitleBarHeight / 2
 	height, padTop := titleBar(t)
 	// In window coordinates the bar runs from -overhang to height-overhang, its border last.
 	if visible := height - webViewOverhang - titleBarBorder; visible != 2*centre {
-		t.Errorf("traffic lights are centred %dpx from the top (toolbar style %d) but the bar above the border is %dpx: middle at %dpx",
-			centre, tb.ToolbarStyle, visible, visible/2)
+		t.Errorf("traffic lights are centred %dpx from the top (TitleBarHeight %d) but the bar above the border is %dpx: middle at %gpx",
+			centre, opts.TitleBarHeight, visible, float64(visible)/2)
 	}
 	if mid := float64(padTop+height-titleBarBorder)/2 - webViewOverhang; mid != float64(centre) {
 		t.Errorf("traffic lights are centred %dpx from the top but the title bar centres its content %gpx from the top", centre, mid)
 	}
 }
 
-func wailsVersion(t *testing.T) string {
+func mygoVersion(t *testing.T) string {
 	t.Helper()
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		t.Fatal("no build info")
 	}
 	for _, d := range info.Deps {
-		if d.Path == "github.com/wailsapp/wails/v3" {
+		if d.Path == "github.com/egoist/mygo" {
 			if d.Replace != nil {
 				return d.Replace.Version
 			}
 			return d.Version
 		}
 	}
-	t.Fatal("Wails is not a dependency")
+	t.Fatal("MyGo is not a dependency")
 	return ""
 }
 

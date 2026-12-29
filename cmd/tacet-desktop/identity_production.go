@@ -2,4 +2,7 @@
 
 package main
 
-const bundleID = "com.sophinova.tacet"
+const (
+	bundleID = "com.sophinova.tacet"
+	appName  = "Tacet"
+)

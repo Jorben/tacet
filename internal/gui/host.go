@@ -7,94 +7,116 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/egoist/mygo"
+
+	"github.com/jorben/tacet/internal/app"
 )
 
-// WailsHost is the Host over a running Wails application. It is created before
-// the application exists and bound once the application and window are up.
-type WailsHost struct {
-	mu  sync.Mutex
-	app *application.App
-	win *application.WebviewWindow
+// Typed MyGo events declared at package level so `mygo generate` / MYGO_GENERATE
+// emits their TypeScript subscriptions into frontend/src/mygo.ts.
+var (
+	BatchChangedEvent   = mygo.NewEvent[app.BatchStatus](EventBatchChanged)
+	FilesDroppedEvent   = mygo.NewEvent[[]string](EventFilesDropped)
+	CloseRequestedEvent = mygo.NewEvent[struct{}](EventCloseRequested)
+	QuitRequestedEvent  = mygo.NewEvent[struct{}](EventQuitRequested)
+)
 
-	tray          *application.SystemTray
-	trayMenu      *application.Menu
-	trayStatus    *application.MenuItem
+// MyGoHost is the Host over a running MyGo application. It is created before
+// the window exists and bound once the window is up.
+type MyGoHost struct {
+	mu  sync.Mutex
+	win *mygo.Window
+
+	tray          *mygo.Tray
+	trayStatus    *mygo.MenuItem
 	trayAnimation *TrayAnimation
+	trayLabel     string
 }
 
-// Bind connects the host to the running application and forwards files dropped
+// Bind connects the host to the running window and forwards files dropped
 // on the window (which carry real paths, unlike a browser drop) as an event.
-func (h *WailsHost) Bind(a *application.App, win *application.WebviewWindow) {
+func (h *MyGoHost) Bind(win *mygo.Window) {
 	h.mu.Lock()
-	h.app, h.win = a, win
+	h.win = win
 	h.mu.Unlock()
-	win.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
-		if files := e.Context().DroppedFiles(); len(files) > 0 {
-			h.Emit(EventFilesDropped, files)
+	win.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if len(e.Paths) > 0 {
+			h.Emit(EventFilesDropped, e.Paths)
 		}
 	})
 }
 
-func (h *WailsHost) bound() (*application.App, *application.WebviewWindow, error) {
+func (h *MyGoHost) bound() (*mygo.Window, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.app == nil {
-		return nil, nil, errors.New("HOST_UNAVAILABLE")
+	if h.win == nil {
+		return nil, errors.New("HOST_UNAVAILABLE")
 	}
-	return h.app, h.win, nil
+	return h.win, nil
 }
 
-func (h *WailsHost) PickFiles(title string) ([]string, error) {
-	a, win, err := h.bound()
+func (h *MyGoHost) PickFiles(title string) ([]string, error) {
+	win, err := h.bound()
 	if err != nil {
 		return nil, err
 	}
-	files, err := a.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
-		Title: title, CanChooseFiles: true, AllowsMultipleSelection: true, Window: win,
-		Filters: []application.FileFilter{{DisplayName: "文档", Pattern: "*.pdf;*.docx;*.txt;*.md;*.log;*.csv;*.json;*.jsonl;*.xlsx"}},
-	}).PromptForMultipleSelection()
+	files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:   win,
+		Title:    title,
+		Multiple: true,
+		Filters: []mygo.FileFilter{{
+			Name:       "文档",
+			Extensions: []string{"pdf", "docx", "txt", "md", "log", "csv", "json", "jsonl", "xlsx"},
+		}},
+	})
 	if err != nil {
 		return nil, errors.New("DIALOG_FAILED")
 	}
 	return files, nil
 }
 
-func (h *WailsHost) PickFolder(title string) (string, error) {
-	a, win, err := h.bound()
+func (h *MyGoHost) PickFolder(title string) (string, error) {
+	win, err := h.bound()
 	if err != nil {
 		return "", err
 	}
-	dir, err := a.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
-		Title: title, CanChooseDirectories: true, CanCreateDirectories: true, Window: win,
-	}).PromptForSingleSelection()
+	dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:            win,
+		Title:             title,
+		Directory:         true,
+		CreateDirectories: true,
+	})
 	if err != nil {
 		return "", errors.New("DIALOG_FAILED")
 	}
-	return dir, nil
+	if len(dirs) == 0 {
+		return "", nil
+	}
+	return dirs[0], nil
 }
 
-func (h *WailsHost) OpenDirectory(path string) error {
-	a, _, err := h.bound()
-	if err != nil {
+func (h *MyGoHost) OpenDirectory(path string) error {
+	if _, err := h.bound(); err != nil {
 		return err
 	}
-	if err := a.Env.OpenFileManager(path, false); err != nil {
+	if err := mygo.Shell.OpenPath(path); err != nil {
 		return errors.New("OPEN_DIRECTORY_FAILED")
 	}
 	return nil
 }
 
-func (h *WailsHost) SaveText(title, suggested, text string) (bool, error) {
-	a, win, err := h.bound()
+func (h *MyGoHost) SaveText(title, suggested, text string) (bool, error) {
+	win, err := h.bound()
 	if err != nil {
 		return false, err
 	}
-	path, err := a.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
-		Title: title, Filename: suggested, Window: win, CanCreateDirectories: true,
-		Filters: []application.FileFilter{{DisplayName: "Tacet 配置", Pattern: "*.json"}},
-	}).PromptForSingleSelection()
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:            win,
+		Title:             title,
+		DefaultPath:       suggested,
+		CreateDirectories: true,
+		Filters:           []mygo.FileFilter{{Name: "Tacet 配置", Extensions: []string{"json"}}},
+	})
 	if err != nil {
 		return false, errors.New("DIALOG_FAILED")
 	}
@@ -108,22 +130,23 @@ func (h *WailsHost) SaveText(title, suggested, text string) (bool, error) {
 	return true, nil
 }
 
-func (h *WailsHost) PickText(title string, limit int64) (string, bool, error) {
-	a, win, err := h.bound()
+func (h *MyGoHost) PickText(title string, limit int64) (string, bool, error) {
+	win, err := h.bound()
 	if err != nil {
 		return "", false, err
 	}
-	path, err := a.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
-		Title: title, CanChooseFiles: true, Window: win,
-		Filters: []application.FileFilter{{DisplayName: "Tacet 配置", Pattern: "*.json"}},
-	}).PromptForSingleSelection()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  win,
+		Title:   title,
+		Filters: []mygo.FileFilter{{Name: "Tacet 配置", Extensions: []string{"json"}}},
+	})
 	if err != nil {
 		return "", false, errors.New("DIALOG_FAILED")
 	}
-	if path == "" {
+	if len(paths) == 0 || paths[0] == "" {
 		return "", false, nil
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(paths[0])
 	if err != nil {
 		return "", false, errors.New("READ_FAILED")
 	}
@@ -135,23 +158,66 @@ func (h *WailsHost) PickText(title string, limit int64) (string, bool, error) {
 	return string(data), true, nil
 }
 
-func (h *WailsHost) Emit(event string, data any) {
-	if a, _, err := h.bound(); err == nil {
-		a.Event.Emit(event, data)
+func (h *MyGoHost) HideWindow() error {
+	win, err := h.bound()
+	if err != nil {
+		return err
+	}
+	win.Hide()
+	return nil
+}
+
+func (h *MyGoHost) QuitApp() error {
+	if _, err := h.bound(); err != nil {
+		return err
+	}
+	mygo.App.Quit()
+	return nil
+}
+
+func (h *MyGoHost) OpenURL(rawURL string) error {
+	if _, err := h.bound(); err != nil {
+		return err
+	}
+	if err := mygo.Shell.OpenExternal(rawURL); err != nil {
+		return errors.New("OPEN_URL_FAILED")
+	}
+	return nil
+}
+
+func (h *MyGoHost) Emit(event string, data any) {
+	win, err := h.bound()
+	if err != nil {
+		return
+	}
+	switch event {
+	case EventBatchChanged:
+		if st, ok := data.(app.BatchStatus); ok {
+			_ = BatchChangedEvent.Emit(win, st)
+		}
+	case EventFilesDropped:
+		if files, ok := data.([]string); ok {
+			_ = FilesDroppedEvent.Emit(win, files)
+		}
+	case EventCloseRequested:
+		_ = CloseRequestedEvent.Emit(win, struct{}{})
+	case EventQuitRequested:
+		_ = QuitRequestedEvent.Emit(win, struct{}{})
 	}
 }
 
 // BindTray connects the tray: its status line and its tooltip show the activity.
-func (h *WailsHost) BindTray(tray *application.SystemTray, menu *application.Menu, status *application.MenuItem, animation *TrayAnimation) {
+func (h *MyGoHost) BindTray(tray *mygo.Tray, status *mygo.MenuItem, animation *TrayAnimation) {
 	h.mu.Lock()
-	h.tray, h.trayMenu, h.trayStatus, h.trayAnimation = tray, menu, status, animation
+	h.tray, h.trayStatus, h.trayAnimation = tray, status, animation
 	h.mu.Unlock()
 }
 
 // ShowActivity is TrayHost: it updates the tray from any goroutine.
-func (h *WailsHost) ShowActivity(a Activity) {
+func (h *MyGoHost) ShowActivity(a Activity) {
 	h.mu.Lock()
-	tray, menu, status, animation := h.tray, h.trayMenu, h.trayStatus, h.trayAnimation
+	tray, status, animation := h.tray, h.trayStatus, h.trayAnimation
+	h.trayLabel = a.Label()
 	h.mu.Unlock()
 	if tray == nil {
 		return
@@ -159,10 +225,13 @@ func (h *WailsHost) ShowActivity(a Activity) {
 	if animation != nil {
 		animation.SetRunning(a.Running > 0)
 	}
-	label := a.Label()
-	application.InvokeAsync(func() {
-		status.SetLabel(label)
-		menu.Update()
-		tray.SetTooltip("Tacet · " + label)
+	go mygo.RunOnMain(func() {
+		h.mu.Lock()
+		label := h.trayLabel
+		h.mu.Unlock()
+		if status != nil {
+			status.SetLabel(label)
+		}
+		tray.SetToolTip("Tacet · " + label)
 	})
 }

@@ -3,8 +3,10 @@ package gui
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,7 +14,7 @@ import (
 	"github.com/jorben/tacet/internal/app"
 )
 
-// Event names; they must stay in sync with src/services/wails.ts.
+// Event names; they must stay in sync with src/services/mygo.ts.
 const (
 	EventBatchChanged = "tacet:batch-changed" // payload: app.BatchStatus
 	EventFilesDropped = "tacet:files-dropped" // payload: []string of absolute paths
@@ -28,8 +30,8 @@ type Info struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// Host is what the service needs from the native shell. The Wails adapter lives
-// in cmd/tacet-desktop; tests use a fake.
+// Host is what the service needs from the native shell. The MyGo adapter lives
+// in MyGoHost and cmd/tacet-desktop; tests use a fake.
 type Host interface {
 	PickFiles(title string) ([]string, error)
 	PickFolder(title string) (string, error)
@@ -38,6 +40,9 @@ type Host interface {
 	SaveText(title, suggested, text string) (bool, error)
 	// PickText asks for a text file and returns its content; "" with ok=false means cancelled.
 	PickText(title string, limit int64) (text string, ok bool, err error)
+	HideWindow() error
+	QuitApp() error
+	OpenURL(url string) error
 	Emit(event string, data any)
 }
 
@@ -84,6 +89,37 @@ func (s *Service) AppInfo() Info {
 // EventCloseRequested. Until then a user-initiated window close keeps its
 // native behaviour, so a frontend that failed to load can never trap the window.
 func (s *Service) CloseHandlerReady() { s.closeReady.Store(true) }
+
+// HideWindow hides the main window (for minimising/closing to the tray).
+func (s *Service) HideWindow() error {
+	if s.host == nil {
+		return errNoEngine
+	}
+	return publicError(s.host.HideWindow())
+}
+
+// QuitApp terminates the desktop application.
+func (s *Service) QuitApp() error {
+	if s.host == nil {
+		return errNoEngine
+	}
+	return publicError(s.host.QuitApp())
+}
+
+// OpenURL opens an external http or https link in the system browser.
+func (s *Service) OpenURL(rawURL string) error {
+	if s.host == nil {
+		return errNoEngine
+	}
+	if rawURL == "" || strings.TrimSpace(rawURL) != rawURL {
+		return errors.New("INVALID_REQUEST")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("INVALID_REQUEST")
+	}
+	return publicError(s.host.OpenURL(u.String()))
+}
 
 var errNoEngine = errors.New("ENGINE_UNAVAILABLE")
 
@@ -486,7 +522,7 @@ func (s *Service) AddManualRedaction(job string, seq, start, end int, category s
 	return id, publicError(err)
 }
 
-// Shutdown ends the engine of svc. It is a function, not a method, so that Wails
+// Shutdown ends the engine of svc. It is a function, not a method, so that MyGo
 // does not bind it to the frontend.
 func Shutdown(svc *Service) error { return svc.close() }
 

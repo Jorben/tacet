@@ -134,6 +134,9 @@ func (f *fakeCore) Subscribe(fn func(string)) func() {
 type fakeHost struct {
 	saved, picked string
 	opened        string
+	openedURL     string
+	hidden        int
+	quit          int
 	cancel        bool
 	err           error
 	mu            sync.Mutex
@@ -153,6 +156,24 @@ func (h *fakeHost) PickText(string, int64) (string, bool, error) {
 }
 func (h *fakeHost) PickFolder(string) (string, error) { return "/out", nil }
 func (h *fakeHost) OpenDirectory(path string) error   { h.opened = path; return h.err }
+func (h *fakeHost) HideWindow() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.hidden++
+	return h.err
+}
+func (h *fakeHost) QuitApp() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.quit++
+	return h.err
+}
+func (h *fakeHost) OpenURL(u string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.openedURL = u
+	return h.err
+}
 func (h *fakeHost) Emit(e string, d any) {
 	h.mu.Lock()
 	h.events = append(h.events, e)
@@ -583,5 +604,99 @@ func TestWave2APIsForwardAndKeepOnlyClosedErrorCodes(t *testing.T) {
 	}
 	if _, err := noEng.OutputPreview("j1"); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
 		t.Fatalf("no engine OutputPreview: %v", err)
+	}
+}
+
+func TestWindowShellControlsDelegateToHostAndValidateURLs(t *testing.T) {
+	h := &fakeHost{}
+	s := NewService(nil, h)
+
+	if err := s.HideWindow(); err != nil || h.hidden != 1 {
+		t.Fatalf("HideWindow: hidden=%d err=%v", h.hidden, err)
+	}
+	if err := s.QuitApp(); err != nil || h.quit != 1 {
+		t.Fatalf("QuitApp: quit=%d err=%v", h.quit, err)
+	}
+	for _, valid := range []string{"https://example.com/docs", "http://127.0.0.1:8080/help?a=1"} {
+		h.openedURL = ""
+		if err := s.OpenURL(valid); err != nil || h.openedURL != valid {
+			t.Fatalf("OpenURL(%q): got %q err=%v", valid, h.openedURL, err)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"   ",
+		" https://example.com",
+		"https://example.com ",
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"ftp://example.com",
+		"https://",
+		"http://",
+		"/relative/path",
+		"mailto:test@example.com",
+	} {
+		h.openedURL = ""
+		if err := s.OpenURL(bad); err == nil || err.Error() != "INVALID_REQUEST" || h.openedURL != "" {
+			t.Fatalf("OpenURL(%q) must reject without calling host: opened=%q err=%v", bad, h.openedURL, err)
+		}
+	}
+
+	// Host error details never leak to the frontend.
+	h.err = errors.New("exec /usr/bin/open failed")
+	if err := s.HideWindow(); err == nil || err.Error() != "INTERNAL_ERROR" {
+		t.Fatalf("HideWindow error leak: %v", err)
+	}
+	if err := s.QuitApp(); err == nil || err.Error() != "INTERNAL_ERROR" {
+		t.Fatalf("QuitApp error leak: %v", err)
+	}
+	if err := s.OpenURL("https://example.com"); err == nil || err.Error() != "INTERNAL_ERROR" {
+		t.Fatalf("OpenURL error leak: %v", err)
+	}
+	h.err = errors.New("OPEN_URL_FAILED")
+	if err := s.OpenURL("https://example.com"); err == nil || err.Error() != "OPEN_URL_FAILED" {
+		t.Fatalf("closed code must pass through: %v", err)
+	}
+
+	// Missing host returns ENGINE_UNAVAILABLE.
+	noHost := NewService(nil, nil)
+	if err := noHost.HideWindow(); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no host HideWindow: %v", err)
+	}
+	if err := noHost.QuitApp(); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no host QuitApp: %v", err)
+	}
+	if err := noHost.OpenURL("https://example.com"); err == nil || err.Error() != "ENGINE_UNAVAILABLE" {
+		t.Fatalf("no host OpenURL: %v", err)
+	}
+
+	// Unbound MyGoHost fails cleanly with HOST_UNAVAILABLE.
+	unbound := NewService(nil, &MyGoHost{})
+	if err := unbound.HideWindow(); err == nil || err.Error() != "HOST_UNAVAILABLE" {
+		t.Fatalf("unbound HideWindow: %v", err)
+	}
+	if err := unbound.QuitApp(); err == nil || err.Error() != "HOST_UNAVAILABLE" {
+		t.Fatalf("unbound QuitApp: %v", err)
+	}
+	if err := unbound.OpenURL("https://example.com"); err == nil || err.Error() != "HOST_UNAVAILABLE" {
+		t.Fatalf("unbound OpenURL: %v", err)
+	}
+}
+
+func TestRequestQuitRespectsCloseHandlerReady(t *testing.T) {
+	h := &fakeHost{}
+	s := NewService(nil, h)
+
+	// Before CloseHandlerReady, tray quit terminates immediately.
+	RequestQuit(s)
+	if h.quit != 1 || h.count() != 0 {
+		t.Fatalf("before ready: quit=%d events=%v", h.quit, h.events)
+	}
+
+	// After CloseHandlerReady, tray quit emits EventQuitRequested to the frontend.
+	s.CloseHandlerReady()
+	RequestQuit(s)
+	if h.quit != 1 || h.count() != 1 || h.events[0] != EventQuitRequested {
+		t.Fatalf("after ready: quit=%d events=%v", h.quit, h.events)
 	}
 }
