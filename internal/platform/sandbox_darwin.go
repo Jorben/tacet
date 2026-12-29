@@ -144,6 +144,21 @@ func buildSeatbeltProfile(targetPath string, policy SandboxPolicy) (string, erro
 	execLiterals.add(targetPath)
 	execLiterals.add(resolvedTarget)
 
+	// macOS Framework builds of Python (e.g. Homebrew or python.org) install a
+	// stub launcher at Python.framework/Versions/<ver>/bin/python* that
+	// immediately re-execs (posix_spawn with POSIX_SPAWN_SETEXEC, no fork) the
+	// sibling Resources/Python.app/Contents/MacOS/Python executable. Allow only
+	// that exact framework bundle executable literal when present.
+	var frameworkBundleExecs []string
+	if bundleExec := pythonFrameworkBundleExecutable(resolvedTarget); bundleExec != "" {
+		resolvedBundle := resolveExistingPath(bundleExec)
+		if validSandboxPath(resolvedBundle) {
+			execLiterals.add(bundleExec)
+			execLiterals.add(resolvedBundle)
+			frameworkBundleExecs = append(frameworkBundleExecs, bundleExec, resolvedBundle)
+		}
+	}
+
 	readSubpaths := newPathSet()
 	readLiterals := newPathSet()
 	mapExecSubpaths := newPathSet()
@@ -168,7 +183,7 @@ func buildSeatbeltProfile(targetPath string, policy SandboxPolicy) (string, erro
 
 	// Allow reading, mapping, and exec-ing the exact target executable literal
 	// (never its parent directory unless explicitly listed in ReadPaths).
-	for _, p := range []string{targetPath, resolvedTarget} {
+	for _, p := range append([]string{targetPath, resolvedTarget}, frameworkBundleExecs...) {
 		readLiterals.add(p)
 		mapExecLiterals.add(p)
 		addAncestors(metaLiterals, p)
@@ -308,6 +323,30 @@ func isExistingNonDir(p string) bool {
 		return err == nil && !targetInfo.IsDir()
 	}
 	return !info.IsDir()
+}
+
+// pythonFrameworkBundleExecutable returns the sibling
+// Resources/Python.app/Contents/MacOS/Python executable when resolvedTarget is
+// a macOS Python.framework launcher binary (Python.framework/Versions/<ver>/bin/*).
+func pythonFrameworkBundleExecutable(resolvedTarget string) string {
+	binDir := filepath.Dir(resolvedTarget)
+	if filepath.Base(binDir) != "bin" {
+		return ""
+	}
+	verDir := filepath.Dir(binDir)
+	versionsDir := filepath.Dir(verDir)
+	if filepath.Base(versionsDir) != "Versions" {
+		return ""
+	}
+	fwDir := filepath.Dir(versionsDir)
+	if filepath.Base(fwDir) != "Python.framework" {
+		return ""
+	}
+	candidate := filepath.Join(verDir, "Resources", "Python.app", "Contents", "MacOS", "Python")
+	if !isExistingNonDir(candidate) {
+		return ""
+	}
+	return candidate
 }
 
 // addAncestors adds every strict ancestor directory of p (up to "/") so path

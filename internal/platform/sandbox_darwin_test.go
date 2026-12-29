@@ -301,3 +301,54 @@ except PermissionError as e:
 		t.Fatalf("AllowAccelerator child reached local TCP listener! hits=%d (want 1)", hits.Load())
 	}
 }
+
+func TestSeatbeltProfileAllowsFrameworkPythonBundleExecutable(t *testing.T) {
+	root := t.TempDir()
+	verDir := filepath.Join(root, "Python.framework", "Versions", "3.13")
+	launcher := filepath.Join(verDir, "bin", "python3.13")
+	bundleExec := filepath.Join(verDir, "Resources", "Python.app", "Contents", "MacOS", "Python")
+	siblingBin := filepath.Join(verDir, "bin", "pip3")
+
+	for _, p := range []string{launcher, bundleExec, siblingBin} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	venvLink := filepath.Join(root, "venv", "bin", "python")
+	if err := os.MkdirAll(filepath.Dir(venvLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, venvLink); err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := buildSeatbeltProfile(venvLink, DefaultSandboxPolicy([]string{verDir}, nil))
+	if err != nil {
+		t.Fatalf("buildSeatbeltProfile: %v", err)
+	}
+
+	resolvedBundle := resolveExistingPath(bundleExec)
+	idx := strings.Index(profile, "(allow process-exec")
+	if idx < 0 {
+		t.Fatalf("profile missing process-exec rule:\n%s", profile)
+	}
+	rest := profile[idx:]
+	end := strings.Index(rest, "))\n")
+	if end < 0 {
+		t.Fatalf("malformed process-exec rule:\n%s", profile)
+	}
+	execBlock := rest[:end+2]
+	if !strings.Contains(execBlock, sbplQuote(resolvedBundle)) {
+		t.Fatalf("process-exec rule missing macOS Python.framework bundle executable %q:\n%s", resolvedBundle, execBlock)
+	}
+	if strings.Contains(execBlock, "pip3") {
+		t.Fatalf("process-exec rule must not allow sibling binaries in bin/:\n%s", execBlock)
+	}
+	if strings.Contains(profile, "(allow process-fork") {
+		t.Fatalf("profile must not allow process-fork:\n%s", profile)
+	}
+}
