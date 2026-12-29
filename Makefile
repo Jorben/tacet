@@ -10,8 +10,8 @@ MAIN_PKG := ./cmd/tacet-desktop
 CLI_PKG := ./cmd/tacet
 BINDINGS_OUT := frontend/src/mygo.ts
 
-HOST_OS := $(shell $(GO) env GOOS)
-HOST_ARCH := $(shell $(GO) env GOARCH)
+HOST_OS := $(shell $(GO) env GOHOSTOS)
+HOST_ARCH := $(shell $(GO) env GOHOSTARCH)
 TARGET_OS := $(if $(GOOS),$(GOOS),$(HOST_OS))
 TARGET_ARCH := $(if $(ARCH),$(ARCH),$(HOST_ARCH))
 EXE_EXT := $(if $(filter windows,$(TARGET_OS)),.exe,)
@@ -57,7 +57,7 @@ ensure-dist:
 	fi
 
 dev: ensure-dist ## 开发模式启动桌面应用（热重载）
-	CGO_ENABLED=0 $(MYGO) dev
+	CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) $(MYGO) dev
 
 dev-frontend: ## 仅启动前端 Vite 开发预览（Mock 数据）
 	cd frontend && $(NPM) run dev
@@ -77,10 +77,10 @@ build-cli: ## 编译 CLI 到 bin/cli/（默认正式构建；传 DEV=true 为开
 build-all: build build-cli ## 同时编译桌面应用与 CLI
 
 package: ensure-dist ## 构建并打包桌面应用（macOS .app/.dmg / Windows 安装程序）
-	CGO_ENABLED=0 $(MYGO_PACKAGE_ENV) $(MYGO) build -platform $(TARGET_OS)/$(TARGET_ARCH) $(MYGO_PACKAGE_FLAGS)
+	CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) $(MYGO_PACKAGE_ENV) $(MYGO) build -platform $(TARGET_OS)/$(TARGET_ARCH) $(MYGO_PACKAGE_FLAGS)
 
 bindings: ensure-dist ## 生成桌面服务的 TypeScript 绑定
-	CGO_ENABLED=0 MYGO_GENERATE=$(BINDINGS_OUT) $(GO) run $(MAIN_PKG)
+	CGO_ENABLED=0 GOOS=$(HOST_OS) GOARCH=$(HOST_ARCH) MYGO_GENERATE=$(BINDINGS_OUT) $(GO) run $(MAIN_PKG)
 
 deps: ## 安装/同步 Python 插件环境与前端依赖
 	cd python && $(UV) sync --locked --all-packages

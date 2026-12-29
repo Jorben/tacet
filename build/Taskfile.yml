@@ -151,6 +151,8 @@ tasks:
       - '{{.BINDINGS_OUT | default "frontend/src/mygo.ts"}}'
     env:
       CGO_ENABLED: '0'
+      GOOS: '{{OS}}'
+      GOARCH: '{{ARCH}}'
       MYGO_GENERATE: '{{.BINDINGS_OUT | default "frontend/src/mygo.ts"}}'
     cmds:
       - go run {{.MAIN_PKG}}
