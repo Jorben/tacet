@@ -70,11 +70,8 @@ tasks:
   ensure:dist:
     summary: Creates a placeholder frontend/dist so Go packages compile without a frontend build
     internal: true
-    status:
-      - test -f frontend/dist/index.html
     cmds:
-      - mkdir -p frontend/dist
-      - echo '<!doctype html><title>Tacet</title>' > frontend/dist/index.html
+      - task: common:ensure:dist
 
   python:sync:
     summary: Installs the Python SDK and built-in plugins into python/.venv, which the cross-language Go tests start
@@ -118,11 +115,20 @@ tasks:
         bad=$(gofmt -l $(git ls-files '*.go'))
         if [ -n "$bad" ]; then echo "not gofmt'd:"; echo "$bad"; exit 1; fi
 
+  cgo:check:
+    summary: Fails when any Go dependency introduces CGO files under CGO_ENABLED=0
+    deps: ["ensure:dist"]
+    cmds:
+      - |
+        cgo_deps=$(CGO_ENABLED=0 go list -deps -f '{{`{{if .CgoFiles}}{{.ImportPath}}: {{.CgoFiles}}{{end}}`}}' ./cmd/tacet ./cmd/tacet-desktop ./internal/...)
+        if [ -n "$cgo_deps" ]; then echo "unexpected cgo dependencies:"; echo "$cgo_deps"; exit 1; fi
+
   lint:
-    summary: Runs gofmt, go vet (CGO_ENABLED=0), bindings generation and the frontend type check
+    summary: Runs gofmt, zero-CGO dependency check, go vet (CGO_ENABLED=0), bindings generation and the frontend type check
     deps: ["ensure:dist"]
     cmds:
       - task: fmt:check
+      - task: cgo:check
       - CGO_ENABLED=0 go vet ./...
       - task: bindings
       - task: common:frontend:run

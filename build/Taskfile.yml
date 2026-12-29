@@ -128,15 +128,27 @@ tasks:
     vars:
       SCRIPT: "{{.SCRIPT}}"
 
+  ensure:dist:
+    summary: Creates a placeholder frontend/dist so Go packages compile without a frontend build
+    internal: true
+    run: once
+    status:
+      - test -f frontend/dist/index.html
+    cmds:
+      - mkdir -p frontend/dist
+      - echo '<!doctype html><title>Tacet</title>' > frontend/dist/index.html
+
   generate:bindings:
     summary: Generates the TypeScript bindings for the frontend via MYGO_GENERATE
     run: once
+    deps:
+      - task: ensure:dist
     sources:
       - "**/*.go"
       - go.mod
       - go.sum
     generates:
-      - "{{.BINDINGS_OUT}}"
+      - '{{.BINDINGS_OUT | default "frontend/src/mygo.ts"}}'
     env:
       CGO_ENABLED: '0'
       MYGO_GENERATE: '{{.BINDINGS_OUT | default "frontend/src/mygo.ts"}}'

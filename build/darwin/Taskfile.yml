@@ -58,6 +58,8 @@ tasks:
 
   package:
     summary: Builds and packages the macOS .app bundle and .dmg via MyGo (CGO_ENABLED=0)
+    deps:
+      - task: common:ensure:dist
     env:
       CGO_ENABLED: '0'
       GOFLAGS: '{{if ne .DEV "true"}}-tags=production{{end}}'
@@ -66,6 +68,8 @@ tasks:
 
   package:universal:
     summary: Builds and packages a darwin universal .app bundle and .dmg via MyGo (CGO_ENABLED=0)
+    deps:
+      - task: common:ensure:dist
     env:
       CGO_ENABLED: '0'
       GOFLAGS: '{{if ne .DEV "true"}}-tags=production{{end}}'

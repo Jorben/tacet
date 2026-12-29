@@ -86,9 +86,11 @@ deps: ## 安装/同步 Python 插件环境与前端依赖
 	cd python && $(UV) sync --locked --all-packages
 	cd frontend && $(NPM) ci
 
-lint: bindings ## 运行 gofmt、go vet、bindings 与前端类型检查
+lint: bindings ## 运行 gofmt、零 CGO 检查、go vet、bindings 与前端类型检查
 	@bad=$$(gofmt -l $$(git ls-files '*.go')); \
 	if [ -n "$$bad" ]; then echo "not gofmt'd:"; echo "$$bad"; exit 1; fi
+	@cgo_deps=$$(CGO_ENABLED=0 $(GO) list -deps -f '{{if .CgoFiles}}{{.ImportPath}}: {{.CgoFiles}}{{end}}' $(CLI_PKG) $(MAIN_PKG) ./internal/...); \
+	if [ -n "$$cgo_deps" ]; then echo "unexpected cgo dependencies:"; echo "$$cgo_deps"; exit 1; fi
 	CGO_ENABLED=0 $(GO) vet ./...
 	cd frontend && $(NPM) run typecheck
 
