@@ -10,9 +10,10 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// webViewOverhang is how far the web view reaches above the top of the window: MyGo aligns the
-// WKWebView flush with the content view (0px overhang), and centres the macOS traffic lights
-// vertically inside TitleBarHeight (at TitleBarHeight / 2).
+// webViewOverhang is how far the web view reaches above the top of the window: verified from MyGo
+// source (internal/darwin/window.go) as 0px overhang, with macOS traffic lights centred vertically
+// inside TitleBarHeight (at TitleBarHeight / 2); still requires real macOS screenshot measurement
+// on the integrated binary.
 const (
 	webViewOverhang = 0
 	overhangMyGo    = "v1.0.0-beta.18"
@@ -22,9 +23,9 @@ const (
 // The traffic lights sit on the middle line of the title bar the frontend draws for macOS: both the
 // visible bar above its border and the content laid out inside it.
 func TestTheTrafficLightsSitOnTheMiddleOfTheTitleBar(t *testing.T) {
-	opts := windowOptions()
+	opts := windowOptionsFor("darwin")
 	if opts.TitleBarStyle != mygo.TitleBarHiddenInset {
-		t.Fatalf("the window is no longer hidden-inset (the page draws the title bar): %q", opts.TitleBarStyle)
+		t.Fatalf("the macOS window is no longer hidden-inset (the page draws the title bar): %q", opts.TitleBarStyle)
 	}
 	if opts.TitleBarHeight <= 0 || opts.TitleBarHeight%2 != 0 {
 		t.Fatalf("TitleBarHeight must be a positive even pixel count so traffic lights centre cleanly: %d", opts.TitleBarHeight)
@@ -42,6 +43,16 @@ func TestTheTrafficLightsSitOnTheMiddleOfTheTitleBar(t *testing.T) {
 	}
 	if mid := float64(padTop+height-titleBarBorder)/2 - webViewOverhang; mid != float64(centre) {
 		t.Errorf("traffic lights are centred %dpx from the top but the title bar centres its content %gpx from the top", centre, mid)
+	}
+}
+
+// Windows keeps its native OS title bar because host.css reserves no right-side inset for
+// Windows caption buttons; TitleBarHiddenInset must stay darwin-only.
+func TestWindowsKeepsTheNativeTitleBar(t *testing.T) {
+	opts := windowOptionsFor("windows")
+	if opts.TitleBarStyle != "" || opts.TitleBarHeight != 0 {
+		t.Fatalf("Windows must keep the default native title bar, got TitleBarStyle=%q TitleBarHeight=%d",
+			opts.TitleBarStyle, opts.TitleBarHeight)
 	}
 }
 

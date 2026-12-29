@@ -168,18 +168,26 @@ func main() {
 	}
 }
 
-// windowOptions is the main window. The frontend draws the title bar and marks it draggable
-// (--app-region: drag); only the system traffic lights are native, so the two must agree on height.
+// windowOptions is the main window. On macOS the frontend draws the title bar and marks it
+// draggable (--app-region: drag) under the native traffic lights, so the two must agree on height.
+// Windows keeps its native OS title bar (host.css has no right-side caption-button inset).
 func windowOptions() mygo.WindowOptions {
-	return mygo.WindowOptions{
+	return windowOptionsFor(goruntime.GOOS)
+}
+
+func windowOptionsFor(goos string) mygo.WindowOptions {
+	opts := mygo.WindowOptions{
 		Title:           app.Name,
 		Width:           1180,
 		Height:          760,
 		MinWidth:        960,
 		MinHeight:       600,
-		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		TitleBarHeight:  40,
 		BackgroundColor: "#fafaf8",
 		URL:             "/",
 	}
+	if goos == "darwin" {
+		opts.TitleBarStyle = mygo.TitleBarHiddenInset
+		opts.TitleBarHeight = 40
+	}
+	return opts
 }
