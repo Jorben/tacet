@@ -23,6 +23,12 @@ jobs:
         os: [macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
+      # Desktop and CLI builds are 0-CGO on both macOS and Windows.
+      # Go 1.26+ supports -race with CGO_ENABLED=0 on macOS
+      # (cmd/go/internal/work/init.go), while non-darwin platforms still require
+      # CGO_ENABLED=1 for -race. Since CI runs -race only on macos-15 and
+      # non-race tests on windows-latest, the entire job enforces CGO_ENABLED=0.
+      CGO_ENABLED: '0'
       # The cross-language tests fail instead of skipping when python/.venv is
       # missing (internal/testenv). Without it they all skipped here, and a
       # green run said nothing about the plugins (LESSONS.md).
@@ -46,25 +52,30 @@ jobs:
       - name: Install the plugin environment
         working-directory: python
         run: uv sync --locked --all-packages
+      # Both runners need frontend/dist to exist before Go compiles cmd/tacet-desktop
+      # (for MYGO_GENERATE on Windows and go vet/build/test on macOS). On Windows,
+      # npm run build overwrites this placeholder with the real frontend bundle.
+      - name: Placeholder frontend build
+        shell: bash
+        run: mkdir -p frontend/dist && echo '<!doctype html><title>Tacet</title>' > frontend/dist/index.html
       # The frontend is the same on both systems, so it is built and tested once,
-      # on Windows, whose job is the shorter. The Go packages only embed
-      # frontend/dist, so macOS gives them a placeholder, as task ensure:dist does.
+      # on Windows, whose job is the shorter.
       - uses: actions/setup-node@v4
         if: runner.os == 'Windows'
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install Wails CLI
-        if: runner.os == 'Windows'
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
       - name: Install frontend dependencies
         if: runner.os == 'Windows'
         working-directory: frontend
         run: npm ci
       - name: Generate bindings
         if: runner.os == 'Windows'
-        run: wails3 generate bindings -clean=true -ts -i ./cmd/tacet-desktop
+        shell: bash
+        env:
+          MYGO_GENERATE: frontend/src/mygo.ts
+        run: go run ./cmd/tacet-desktop
       - name: Build frontend
         if: runner.os == 'Windows'
         working-directory: frontend
@@ -73,10 +84,6 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: frontend
         run: npm test
-      - name: Placeholder frontend build
-        if: runner.os != 'Windows'
-        shell: bash
-        run: mkdir -p frontend/dist && echo '<!doctype html><title>Tacet</title>' > frontend/dist/index.html
       # macOS only: Windows checks the files out with CRLF line endings
       - name: Gofmt
         if: runner.os == 'macOS'
@@ -84,7 +91,32 @@ jobs:
         run: |
           bad=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$bad" ]; then echo "not gofmt'd:"; echo "$bad"; exit 1; fi
+      - name: Verify zero CGO dependencies
+        shell: bash
+        run: |
+          cgo_deps=$(go list -deps -f '{{if .CgoFiles}}{{.ImportPath}}: {{.CgoFiles}}{{end}}' ./cmd/tacet ./cmd/tacet-desktop ./internal/...)
+          if [ -n "$cgo_deps" ]; then
+            echo "unexpected cgo dependencies:"
+            echo "$cgo_deps"
+            exit 1
+          fi
       - run: go vet ./...
+      - name: Verify 0-CGO production builds
+        shell: bash
+        run: |
+          ext=""
+          desktop_ldflags="-w -s"
+          if [ "$RUNNER_OS" = Windows ]; then
+            ext=".exe"
+            desktop_ldflags="-w -s -H windowsgui"
+          fi
+          go build -tags production -trimpath -buildvcs=false -ldflags="$desktop_ldflags" -o "$RUNNER_TEMP/tacet$ext" ./cmd/tacet-desktop
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o "$RUNNER_TEMP/tacet-cli$ext" ./cmd/tacet
+          for bin in "$RUNNER_TEMP/tacet$ext" "$RUNNER_TEMP/tacet-cli$ext"; do
+            meta=$(go version -m "$bin")
+            echo "$meta" | grep -q 'CGO_ENABLED=0' || { echo "$bin missing CGO_ENABLED=0"; echo "$meta"; exit 1; }
+            echo "$meta" | grep -q -- '-tags=production' || { echo "$bin missing -tags=production"; echo "$meta"; exit 1; }
+          done
       # -count=1: a cached result is not a run of this commit. macOS runs the
       # suite under the race detector, Windows without it.
       #
@@ -92,7 +124,8 @@ jobs:
       # from WebAssembly to Go): instrumenting every access of its interpreter
       # made the shutdown test take 125s instead of 43s locally. Tacet's own
       # code, ncruces' driver and database/sql stay instrumented; a race planted
-      # in internal/app is still reported. Taskfile's test:race does the same.
+      # in internal/app is still reported. Makefile's test-race and Taskfile's
+      # test:race do the same.
       - name: Test (includes module dependency rules)
         shell: bash
         env:

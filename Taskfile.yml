@@ -3,11 +3,13 @@ version: '3'
 vars:
   APP_NAME: "tacet"
   BIN_DIR: "bin"
-  # The desktop entry lives outside the module root; build, bindings and .syso tasks use these
+  # The desktop entry lives outside the module root; build and bindings tasks use these.
   MAIN_DIR: "cmd/tacet-desktop"
   MAIN_PKG: "./cmd/tacet-desktop"
+  BINDINGS_OUT: "frontend/src/mygo.ts"
+  MYGO: '{{.MYGO | default "go run github.com/egoist/mygo/cmd/mygo"}}'
   PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
-  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
+  VITE_PORT: '{{.VITE_PORT | default 9245}}'
   # Target OS for build/package/run. Defaults to the host OS. First release targets
   # are macOS arm64 and Windows x64 (architecture section 10).
   GOOS: '{{.GOOS | default OS}}'
@@ -19,44 +21,49 @@ includes:
 
 tasks:
   build:
-    summary: Compiles the desktop executable into bin/ (use package to create a macOS .app or Windows installer)
+    summary: Compiles the desktop executable into bin/ with CGO_ENABLED=0 (use package to create a macOS .app/.dmg or Windows installer)
     cmds:
       - task: "{{.GOOS}}:build"
 
   build:cli:
-    summary: Builds the CLI into bin/cli (a separate directory, so it never clashes with the desktop binary); DEV=true for a development build
+    summary: Builds the CLI into bin/cli with CGO_ENABLED=0 (a separate directory, so it never clashes with the desktop binary); DEV=true for a development build
     desc: |
       Like the desktop build, the default is a release build (-tags production), whose workspace is
       <config>/Tacet/cli-workspace; DEV=true builds without the tag and keeps the workspace in
       <config>/Tacet-dev/cli-workspace.
     vars:
       BUILD_FLAGS: '{{if eq .DEV "true"}}-buildvcs=false{{else}}-tags production -trimpath -buildvcs=false -ldflags="-w -s"{{end}}'
+      EXE_EXT: '{{if eq .GOOS "windows"}}.exe{{end}}'
+    env:
+      CGO_ENABLED: '0'
+      GOOS: '{{.GOOS}}'
+      GOARCH: '{{.ARCH | default ARCH}}'
     cmds:
-      - go build {{.BUILD_FLAGS}} -o "{{.BIN_DIR}}/cli/tacet{{exeExt}}" ./cmd/tacet
+      - mkdir -p "{{.BIN_DIR}}/cli"
+      - go build {{.BUILD_FLAGS}} -o "{{.BIN_DIR}}/cli/tacet{{.EXE_EXT}}" ./cmd/tacet
 
   package:
-    summary: Builds and packages the desktop application (macOS .app or Windows installer)
+    summary: Builds and packages the desktop application (macOS .app/.dmg or Windows installer)
+    deps: ["ensure:dist"]
     cmds:
       - task: "{{.GOOS}}:package"
 
   run:
-    summary: Runs the desktop application
+    summary: Runs the existing desktop executable in bin/ without recompiling
     cmds:
       - task: "{{.GOOS}}:run"
 
   dev:
-    summary: Runs the desktop application in development mode
+    summary: Runs the desktop application in development mode with live reload (without -tags production)
+    deps: ["ensure:dist"]
+    env:
+      CGO_ENABLED: '0'
     cmds:
-      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
-
-  install:msix:tools:
-    summary: Installs tools required for Windows MSIX packaging
-    cmds:
-      - task: windows:install:msix:tools
+      - '{{.MYGO}} dev'
 
   bindings:
     summary: Generates the TypeScript bindings for the desktop services
-    deps: [ensure:dist]
+    deps: ["ensure:dist"]
     cmds:
       - task: common:generate:bindings
 
@@ -78,10 +85,11 @@ tasks:
 
   test:
     summary: Runs the Go tests, including the module dependency rules (internal/archtest); a missing python/.venv fails them
-    deps: [ensure:dist, python:sync]
+    deps: ["ensure:dist", "python:sync"]
     vars:
       RACE: '{{.RACE | default ""}}'
     env:
+      CGO_ENABLED: '{{.CGO_ENABLED | default "0"}}'
       TACET_REQUIRE_PLUGINS: '1'
     cmds:
       - go test {{.RACE}} -count=1 -timeout 30m ./...
@@ -92,6 +100,8 @@ tasks:
       - task: test
         vars:
           RACE: -race -gcflags=github.com/ncruces/go-sqlite3-wasm/v6=-race=false
+          # Go 1.26+ supports -race with CGO_ENABLED=0 on macOS; non-darwin platforms require CGO_ENABLED=1.
+          CGO_ENABLED: '{{if eq OS "darwin"}}0{{else}}1{{end}}'
 
   test:frontend:
     summary: Runs the frontend unit tests (vitest)
@@ -109,11 +119,11 @@ tasks:
         if [ -n "$bad" ]; then echo "not gofmt'd:"; echo "$bad"; exit 1; fi
 
   lint:
-    summary: Runs gofmt, go vet and the frontend type check
-    deps: [ensure:dist]
+    summary: Runs gofmt, go vet (CGO_ENABLED=0), bindings generation and the frontend type check
+    deps: ["ensure:dist"]
     cmds:
       - task: fmt:check
-      - go vet ./...
+      - CGO_ENABLED=0 go vet ./...
       - task: bindings
       - task: common:frontend:run
         vars:
@@ -136,7 +146,5 @@ tasks:
       - task: check:backend-trace
       - task: lint
       - task: test:frontend
-      - task: test
-        vars:
-          RACE: '{{if eq OS "darwin"}}-race -gcflags=github.com/ncruces/go-sqlite3-wasm/v6=-race=false{{end}}'
+      - task: '{{if eq OS "darwin"}}test:race{{else}}test{{end}}'
       - task: test:python

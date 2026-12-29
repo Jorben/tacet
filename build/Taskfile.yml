@@ -5,7 +5,7 @@ tasks:
     summary: Runs `go mod tidy`
     internal: true
     # Universal/multi-arch builds invoke this concurrently from parallel deps;
-    # two `go mod tidy` processes racing on go.mod can corrupt it (#4637).
+    # two `go mod tidy` processes racing on go.mod can corrupt it.
     run: once
     cmds:
       - go mod tidy
@@ -73,10 +73,7 @@ tasks:
     label: build:frontend (DEV={{.DEV}} RUNNER={{.PACKAGE_MANAGER}})
     summary: Build the frontend project
     # darwin:build:universal runs its per-arch builds as parallel deps, each of
-    # which depends on this task. Without run:once the two executions race:
-    # one regenerates frontend/bindings (-clean deletes it first) while the
-    # other's bundler is reading it, failing intermittently with
-    # 'Could not resolve "./bindings/<pkg>"' (#4637).
+    # which depends on this task; run:once avoids racing on frontend/src/mygo.ts and dist/.
     run: once
     dir: frontend
     sources:
@@ -87,11 +84,6 @@ tasks:
     deps:
       - task: install:frontend:deps
       - task: generate:bindings
-        vars:
-          BUILD_FLAGS:
-            ref: .BUILD_FLAGS
-          OBFUSCATED:
-            ref: .OBFUSCATED
     cmds:
       - task: frontend:run
         vars:
@@ -137,21 +129,19 @@ tasks:
       SCRIPT: "{{.SCRIPT}}"
 
   generate:bindings:
-    summary: Generates bindings for the frontend
+    summary: Generates the TypeScript bindings for the frontend via MYGO_GENERATE
     run: once
-    deps:
-      - task: go:mod:tidy
     sources:
-      - "**/*.[jt]s"
-      - exclude: frontend/**/*
-      - frontend/bindings/**/*  # Rerun when switching between dev/production mode causes changes in output
       - "**/*.go"
       - go.mod
       - go.sum
     generates:
-      - frontend/bindings/**/*
+      - "{{.BINDINGS_OUT}}"
+    env:
+      CGO_ENABLED: '0'
+      MYGO_GENERATE: '{{.BINDINGS_OUT | default "frontend/src/mygo.ts"}}'
     cmds:
-      - wails3 generate bindings -f '{{.BUILD_FLAGS}}' -clean=true{{if eq .OBFUSCATED "true"}} -obfuscated{{end}} -ts -i {{.MAIN_PKG}}
+      - go run {{.MAIN_PKG}}
 
   generate:icon-masters:
     summary: Generates the platform icon PNGs from the checked-in brand original
@@ -167,28 +157,6 @@ tasks:
       - "windows-dev.png"
     cmds:
       - uv run --no-project --python 3.13 --with pillow==12.1.1 python make_masters.py
-
-  generate:icons:
-    summary: Generates the macOS `.icns` and Windows `.ico` from the brand original; intermediate PNGs and final icons are not committed
-    run: once
-    deps:
-      - task: generate:icon-masters
-    dir: build
-    sources:
-      - "icons/macos.png"
-      - "icons/macos-dev.png"
-      - "icons/windows.png"
-      - "icons/windows-dev.png"
-    generates:
-      - "darwin/icons.icns"
-      - "darwin/icons.dev.icns"
-      - "windows/icon.ico"
-      - "windows/icon.dev.ico"
-    cmds:
-      - wails3 generate icons -input icons/macos.png -macfilename darwin/icons.icns -windowsfilename ""
-      - wails3 generate icons -input icons/macos-dev.png -macfilename darwin/icons.dev.icns -windowsfilename ""
-      - wails3 generate icons -input icons/windows.png -macfilename "" -windowsfilename windows/icon.ico
-      - wails3 generate icons -input icons/windows-dev.png -macfilename "" -windowsfilename windows/icon.dev.ico
 
   dev:frontend:
     summary: Runs the frontend in development mode
@@ -216,10 +184,3 @@ tasks:
     dir: frontend
     cmds:
       - bun run dev --port {{.VITE_PORT}} --strictPort
-
-  update:build-assets:
-    summary: Updates the build assets
-    dir: build
-    cmds:
-      - wails3 update build-assets -name "{{.APP_NAME}}" -binaryname "{{.APP_NAME}}" -config config.yml -dir .
-

@@ -1,0 +1,22 @@
+{
+  "name": "Tacet",
+  "slug": "tacet",
+  "identifier": "com.sophinova.tacet",
+  "version": "0.1.0",
+  "copyright": "© 2026 Tacet contributors",
+  "publisher": "Tacet",
+  "icon": "docs/v1/assets/brand/tacet-seedling-logo.png",
+  "main": "./cmd/tacet-desktop",
+  "out": "bin",
+  "bindings": "frontend/src/mygo.ts",
+  "frontendDist": "frontend/dist",
+  "devUrl": "http://127.0.0.1:9245",
+  "devCommand": "npm --prefix frontend run dev",
+  "buildCommand": "npm --prefix frontend run build",
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "infoPlist": {
+      "CFBundleGetInfoString": "Local document redaction"
+    }
+  }
+}
