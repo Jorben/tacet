@@ -307,7 +307,7 @@ export interface EngineCategory {
   version?: number;
 }
 
-/** The real kernel behind the Wails host. Every call returns a closed error code on failure, never a path or content. */
+/** The real kernel behind the MyGo desktop host. Every call returns a closed error code on failure, never a path or content. */
 export interface EngineService {
   info(): Promise<EngineInfo>;
   pickFiles(): Promise<string[]>;
@@ -403,7 +403,7 @@ export interface TacetService {
   readonly engine?: EngineService;
   /** Product name and version (the one data capability that exists in internal/gui today). */
   appInfo(): Promise<AppInfo>;
-  /** Where the UI runs: a plain browser (dev, tests) or a Wails desktop host. */
+  /** Where the UI runs: a plain browser (dev, tests) or a MyGo desktop host. */
   readonly host: HostKind;
   /** Minimise the main window. No-op in a browser. */
   minimiseWindow(): Promise<void>;

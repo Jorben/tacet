@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef } from "react";
+import { isMyGo, runtime } from "mygo-runtime";
 import { clickHit } from "../../../actions/single";
 import { ensureRasterPage } from "../../../actions/live";
 import { categoryName } from "../../../domain/categories";
@@ -16,7 +17,20 @@ interface Props {
 }
 
 /** URL of a rendered page; served by the desktop host from memory, never cached. */
-export const pageUrl = (token: string): string => "/tacet-preview/" + token + ".png";
+export const pageUrl = (token: string): string => {
+  const path = "/tacet-preview/" + token + ".png";
+  if (
+    import.meta.env.DEV &&
+    isMyGo() &&
+    typeof window !== "undefined" &&
+    (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+    (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost")
+  ) {
+    const origin = runtime().platform === "win32" ? "http://mygo.localhost" : "mygo://localhost";
+    return origin + path;
+  }
+  return path;
+};
 
 /** One page of a PDF as the engine rendered it, with the candidates outlined where they lie. */
 export const RasterPage = memo(function RasterPage({ single, pageIndex, revealed, effectColumn, pageId, hitIds }: Props) {

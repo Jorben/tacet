@@ -1,4 +1,4 @@
-/* Window chrome for a real desktop host (Wails). The prototype CSS draws a stand-in window for the browser;
+/* Window chrome for a real desktop host (MyGo). The prototype CSS draws a stand-in window for the browser;
    here the OS draws the frame, so the page fills the window and the title bar becomes the drag region. */
 
 :root[data-host="darwin"],
@@ -24,24 +24,22 @@
 
 /* Drag region: the bar itself drags, its controls do not. */
 :root:not([data-host="browser"]) .titlebar {
-  --wails-draggable: drag;
+  --app-region: drag;
 }
 :root:not([data-host="browser"]) .titlebar button,
 :root:not([data-host="browser"]) .titlebar .ib,
 :root:not([data-host="browser"]) .titlebar a,
 :root:not([data-host="browser"]) .titlebar input {
-  --wails-draggable: no-drag;
+  --app-region: no-drag;
 }
 
-/* macOS (hidden-inset title bar, unified compact toolbar): the system centres the traffic lights 20px
-   below the top of the window and spans x 12–72. Wails (v3.0.0) makes the web view 1px taller than the
-   window's content view, and that extra 1px sits above the window's top edge, so page y = window y + 1.
-   The row is 42px: 1px hidden, 40px of bar, 1px border. The 1px top padding puts the bar's content on
-   the same 20px line. Keep in step with windowOptions in cmd/tacet-desktop/main.go. */
+/* macOS (hidden-inset title bar, TitleBarHeight: 40): MyGo centres the traffic lights 20px below the
+   top of the window (spanning x 12–72) with 0px webview overhang, so page y = window y.
+   The row is 41px: 40px of bar, 1px border. Keep in step with windowOptions in cmd/tacet-desktop/main.go. */
 :root[data-host="darwin"] .win {
-  grid-template-rows: 42px minmax(0, 1fr);
+  grid-template-rows: 41px minmax(0, 1fr);
 }
 :root[data-host="darwin"] .titlebar {
-  padding-top: 1px;
+  padding-top: 0;
   padding-left: 84px;
 }

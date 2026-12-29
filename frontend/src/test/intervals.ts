@@ -1,12 +1,11 @@
 import { afterAll } from "vitest";
 
-// The Wails runtime polls for its environment with window.setInterval for up to five seconds after it is imported.
-// A test file that ends sooner would see that timer fire after jsdom was torn down ("window is not defined"), so
-// the intervals started while a file runs are cleared when it ends.
+// Any window.setInterval started during module evaluation or tests must be cleared before jsdom is torn down,
+// otherwise a lingering timer fires after teardown ("window is not defined", #16).
 //
-// This is its own setup file, listed first and importing nothing that reaches the runtime: setup.ts imports the
-// runtime through the services, and its imports are evaluated before its body, so a guard installed there came
-// after the runtime's poll had started and never cleared it (#16).
+// This is its own setup file, listed first in vitest.config.ts and importing nothing that reaches app or runtime
+// modules: ES module imports evaluate before a file's body, so installing the guard here ensures it is active
+// before setup.ts imports the services and desktop runtime.
 const started = new Map<number, string>(); // id -> stack of the call that started it
 const realSetInterval = window.setInterval.bind(window);
 window.setInterval = ((...args: Parameters<typeof window.setInterval>) => {

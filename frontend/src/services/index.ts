@@ -1,19 +1,19 @@
+import { isMyGo } from "mygo-runtime";
 import { mockService } from "./mock";
-import { wailsService } from "./wails";
+import { mygoService } from "./mygo";
 import type { TacetService } from "./types";
 
 export type { AppInfo, HostKind, TacetService } from "./types";
 
 let current: TacetService | null = null;
 
-/** A real Wails host exposes a native message channel; a plain browser (dev, tests, walkthrough) does not. */
-export function inWailsHost(): boolean {
-  const w = window as any;
-  return !!(w.chrome?.webview?.postMessage || w.webkit?.messageHandlers?.external?.postMessage);
+/** A real MyGo desktop host injects window.mygo; a plain browser (dev, tests, walkthrough) does not. */
+export function inDesktopHost(): boolean {
+  return isMyGo();
 }
 
 export function getService(): TacetService {
-  if (!current) current = typeof window !== "undefined" && inWailsHost() ? wailsService : mockService;
+  if (!current) current = typeof window !== "undefined" && inDesktopHost() ? mygoService : mockService;
   return current;
 }
 

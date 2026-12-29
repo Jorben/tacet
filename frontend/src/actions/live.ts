@@ -1,4 +1,4 @@
-// The real processing flow: the screens drive the Go kernel through the Wails service and show what it reports.
+// The real processing flow: the screens drive the Go kernel through the desktop service and show what it reports.
 // Nothing here simulates progress; every state on screen comes from an engine status or event.
 import { isDraft, current, type Draft } from "immer";
 import { isSettled } from "../domain/batch";

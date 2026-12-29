@@ -15,7 +15,7 @@
 | `ui/` | 无具体任务知识的视觉组件 | React、本地图标与品牌资源 |
 | `overlay/` | 临时弹层状态和公共弹层容器 | store 工具、ui |
 | `features/` | 按功能组织的页面与业务组件 | domain、store、actions、ui、overlay |
-| `services/` | 浏览器和 Wails 宿主适配 | `TacetService`、生成的 Wails bindings |
+| `services/` | 浏览器和 MyGo 宿主适配 | `TacetService`、生成的 MyGo bindings（`src/mygo.ts`） |
 | `dev/` | 场景导航、深链接和场景夹具 | actions、store；仅开发/测试或显式 scenes 构建加载 |
 | `styles/` | 全局令牌、控件与各功能样式 | `index.css` 按固定层叠顺序导入；宿主样式最后覆盖 |
 
@@ -52,8 +52,8 @@
 ## 验证与开发
 
 ```sh
-# 在仓库根目录生成宿主绑定；需要已安装 Wails 3 CLI
-wails3 generate bindings -clean=true -ts -i ./cmd/tacet-desktop
+# 在仓库根目录生成宿主绑定（frontend/src/mygo.ts）
+MYGO_GENERATE=frontend/src/mygo.ts CGO_ENABLED=0 go run ./cmd/tacet-desktop
 
 cd frontend
 npm ci
@@ -74,4 +74,4 @@ npm run walkthrough
 
 ## 当前能力边界
 
-本轮完成的是前端组件化和模块化。`TacetService` 提供应用信息、最小化、退出及关闭请求订阅；下载、插件安装、检测、导出、更新与工作区清理仍是前端演示。真正的命令/查询/事件接口、有界后端查询、原生文件句柄令牌及磁盘输出，应在后续服务接入中实现；组件和领域层不应直接导入 Wails bindings。
+本轮完成的是前端组件化和模块化。`TacetService` 提供应用信息、最小化、退出及关闭请求订阅；下载、插件安装、检测、导出、更新与工作区清理仍是前端演示。真正的命令/查询/事件接口、有界后端查询、原生文件句柄令牌及磁盘输出，应在后续服务接入中实现；组件和领域层不应直接导入 MyGo bindings。

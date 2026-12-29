@@ -16,8 +16,8 @@
     "build:scenes": "tsc && VITE_SCENES=1 vite build --mode production"
   },
   "dependencies": {
-    "@wailsio/runtime": "3.0.0",
     "immer": "^11.2.9",
+    "mygo-runtime": "1.0.0-beta.18",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },

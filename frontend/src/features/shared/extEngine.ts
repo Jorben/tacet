@@ -1,5 +1,5 @@
 // Canonical helpers and narrow runtime normalizers for Wave 2 engine APIs.
-// All data types come directly from `services/types.ts` (matching internal/app/core.go + Wails bindings)
+// All data types come directly from `services/types.ts` (matching internal/app/core.go + MyGo bindings)
 // so desktop live mode cannot silently drift on field names or types.
 import { liveEngine } from "../../actions/live";
 import { categoryPlaceholder, type CategoryInfo } from "../../domain/categories";
